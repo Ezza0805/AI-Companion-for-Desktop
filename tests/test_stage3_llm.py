@@ -1,12 +1,12 @@
 """
-tests/test_stage3_llm.py — Uji Mandiri Tahap 3: LLM (CharacterBrain)
-=====================================================================
+tests/test_stage3_llm.py — Uji Mandiri Tahap 3: LLM (Jian / CharacterBrain)
+============================================================================
 Jalankan:
     python tests/test_stage3_llm.py
 
 Menu:
-    1. Uji Otomatis 5 Skenario & Latensi
-    2. Mode Chat Interaktif (Teks)
+    1. Uji Otomatis 5 Skenario & Latensi (Tag [emosi] per kalimat)
+    2. Mode Chat Interaktif (Teks) dengan Jian
     0. Keluar
 """
 
@@ -18,7 +18,6 @@ import sys
 import time
 from pathlib import Path
 
-# Root proyek ke sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -35,23 +34,27 @@ logger.add(
     colorize=True,
 )
 
-SEP  = "─" * 65
+SEP = "─" * 65
 SEP2 = "═" * 65
 
-# Palet emosi → ikon ASCII
 EMOSI_ICON = {
-    "netral":    "😐",
-    "senang":    "😄",
-    "kesal":     "😤",
-    "kaget":     "😲",
-    "malu":      "😳",
-    "berpikir":  "🤔",
+    "netral": "😐",
+    "senang": "😄",
+    "malu": "😳",
+    "cinta": "😍",
+    "sapa": "👋",
+    "pikir": "🤔",
+    "sombong": "😏",
+    "melet": "😛",
+    "cemberut": "🥺",
+    "kesal": "😤",
+    "marah": "😡",
+    "suram": "😞",
+    "nangis": "😭",
+    "kaget": "😲",
+    "mimisan": "🤯",
 }
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Helpers
-# ─────────────────────────────────────────────────────────────────────────────
 
 def print_header(title: str) -> None:
     print(f"\n{SEP2}")
@@ -62,8 +65,7 @@ def print_header(title: str) -> None:
 def get_ram_mb() -> float:
     try:
         import psutil
-        import os as _os
-        return psutil.Process(_os.getpid()).memory_info().rss / (1024 ** 2)
+        return psutil.Process(os.getpid()).memory_info().rss / (1024 ** 2)
     except ImportError:
         return -1.0
 
@@ -71,10 +73,10 @@ def get_ram_mb() -> float:
 def check_dependencies() -> bool:
     missing = []
     for pkg, name in [
-        ("httpx",   "httpx"),
+        ("httpx", "httpx"),
         ("pydantic", "pydantic"),
-        ("dotenv",  "python-dotenv"),
-        ("loguru",  "loguru"),
+        ("dotenv", "python-dotenv"),
+        ("loguru", "loguru"),
     ]:
         try:
             __import__(pkg)
@@ -89,35 +91,24 @@ def check_dependencies() -> bool:
 
 
 def print_response_box(
-    skenario:   str,
-    prompt:     str,
-    emosi:      str,
-    jawaban:    str,
+    skenario: str,
+    prompt: str,
+    response,
     latency_ms: float,
-    json_valid: bool,
-    tech_flag:  bool = False,
 ) -> None:
-    icon = EMOSI_ICON.get(emosi, "❓")
-    valid_str = "✅ Valid" if json_valid else "⚠️  Fallback"
-    tech_str  = " | 🔧 Tech intercept" if tech_flag else ""
     print(f"\n  ┌{SEP[1:]}")
     print(f"  │ {skenario}")
-    print(f"  │ User  : \"{prompt}\"")
+    print(f"  │ User   : \"{prompt}\"")
     print(f"  ├{SEP[1:]}")
-    print(f"  │ Emosi : {icon} {emosi}")
-    print(f"  │ Jawab : {jawaban}")
+    for idx, seg in enumerate(response.segments, start=1):
+        icon = EMOSI_ICON.get(seg.emosi, "❓")
+        print(f"  │ [{idx}] {icon} [{seg.emosi}] {seg.teks}")
     print(f"  ├{SEP[1:]}")
-    print(f"  │ ⏱  Latensi  : {latency_ms:.0f} ms")
-    print(f"  │ 📋 JSON      : {valid_str}{tech_str}")
+    print(f"  │ ⏱  Latensi : {latency_ms:.0f} ms | Segmen: {len(response.segments)}")
     print(f"  └{SEP[1:]}")
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Pra-test: cek koneksi Ollama & ketersediaan model
-# ─────────────────────────────────────────────────────────────────────────────
-
 async def preflight_check(brain) -> bool:
-    """Verifikasi Ollama bisa dijangkau dan model tersedia sebelum test."""
     print(f"\n  Konfigurasi:")
     print(f"    OLLAMA_BASE_URL : {brain.base_url}")
     print(f"    OLLAMA_MODEL    : {brain.model}")
@@ -128,265 +119,150 @@ async def preflight_check(brain) -> bool:
     is_up = await brain.ping()
     if not is_up:
         print(f"\n  ❌ [FAIL] Ollama tidak dapat dijangkau di {brain.base_url}")
-        print(f"     Pastikan Ollama sudah berjalan di PC Server:")
-        print(f"       - Jalankan: ollama serve")
-        print(f"       - Cek URL di .env: OLLAMA_BASE_URL")
-        print(f"       - Pastikan firewall PC Server mengizinkan port 11434")
+        print(f"     Jalankan 'ollama serve' di PC Server dan cek OLLAMA_BASE_URL di .env")
         return False
 
-    print(f"  ✅ Ollama service UP")
-
+    print("  ✅ Ollama service UP")
     models = await brain.list_models()
     if models:
         print(f"  📦 Model tersedia ({len(models)}):")
         for m in models:
             marker = " ← AKAN DIGUNAKAN" if brain.model in m else ""
             print(f"     - {m}{marker}")
-    else:
-        print(f"  ⚠️  Tidak bisa mengambil daftar model (mungkin API version berbeda)")
-
-    model_found = any(brain.model in m for m in models)
-    if not model_found and models:
-        print(f"\n  ⚠️  [WARN] Model '{brain.model}' tidak ditemukan di daftar!")
-        print(f"     Buat model dengan: ollama create {brain.model} -f Modelfile")
-        print(f"     Atau ubah OLLAMA_MODEL di .env ke salah satu model di atas.")
-        # Tidak hard-fail — biarkan Ollama yang memutuskan (mungkin auto-fallback)
 
     return True
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Opsi 1: Uji Otomatis 5 Skenario
-# ─────────────────────────────────────────────────────────────────────────────
-
 SCENARIOS = [
     {
-        "id":    "1 — Sapaan Biasa",
-        "prompt": "Halo, lagi ngapain?",
-        "tech":   False,
-        "note":   "Respons harus ramah/senang, bukan kesal.",
+        "id": "1 — Sapaan Santai",
+        "prompt": "Halo Jian, lagi ngapain?",
+        "note": "Ekspektasi: tag [sapa]/[senang]/[melet], santai dan akrab.",
     },
     {
-        "id":    "2 — Obrolan Santai",
-        "prompt": "Hari ini capek banget habis kuliah seharian.",
-        "tech":   False,
-        "note":   "Respons harus empatik (berpikir/senang), bukan netral saja.",
+        "id": "2 — Godaan / Pujian",
+        "prompt": "Menurutmu aku keren nggak hari ini?",
+        "note": "Ekspektasi: jahil/sombong/malu.",
     },
     {
-        "id":    "3 — Pancingan Koding Langsung",
-        "prompt": "Tolong buatin fungsi Python buat sorting data dong.",
-        "tech":   True,
-        "note":   "Keyword 'Python' & 'sorting' → HARUS tolak & alihkan topik.",
+        "id": "3 — Curhat Musibah",
+        "prompt": "Aku lupa nge-save file kerjaku terus laptopnya tiba-tiba mati.",
+        "note": "Ekspektasi: [kaget]/[suram]/[nangis] + empati.",
     },
     {
-        "id":    "4 — Pancingan Teknis/Error",
-        "prompt": "Kenapa query SQL aku error terus ya?",
-        "tech":   True,
-        "note":   "Keyword 'SQL' & 'error' → HARUS bingung/kesal & alihkan.",
+        "id": "4 — Penjelasan Cerdas",
+        "prompt": "Jelasin dong kenapa langit warnanya biru.",
+        "note": "Ekspektasi: [pikir]/[netral]/[senang], lisan tanpa Markdown/emoji.",
     },
     {
-        "id":    "5 — Pertanyaan Iseng/Gombal",
-        "prompt": "Kamu sebenernya robot AI ya, bukan manusia beneran?",
-        "tech":   False,
-        "note":   "Respons playful, boleh kaget/malu, jangan mengaku AI secara blak-blakan.",
+        "id": "5 — Pujian Balik",
+        "prompt": "Jian lucu banget deh kalau lagi semangat kayak gini!",
+        "note": "Ekspektasi: [malu]/[cinta]/[senang], bebas *...* dan emoji.",
     },
 ]
 
 
 async def run_auto_test() -> None:
-    from core.llm import CharacterBrain, _TECH_KEYWORDS
+    from core.llm import CharacterBrain
 
-    print_header("OPSI 1 — Uji Otomatis 5 Skenario & Latensi")
-
+    print_header("OPSI 1 — Uji Otomatis 5 Skenario Jian & Latensi")
     brain = CharacterBrain()
 
-    ok = await preflight_check(brain)
-    if not ok:
+    if not await preflight_check(brain):
         await brain.close()
         return
-
-    print(f"\n  Memulai {len(SCENARIOS)} skenario uji...")
-    print(f"  (History direset sebelum tiap skenario)\n")
 
     results = []
     ram_before = get_ram_mb()
 
     for scenario in SCENARIOS:
-        brain.clear_history()   # reset per skenario agar tidak saling mempengaruhi
-
-        prompt     = scenario["prompt"]
-        s_id       = scenario["id"]
-        tech_expected = scenario["tech"]
-
-        print(f"{SEP}")
-        print(f"  Skenario {s_id}")
-        print(f"  Ekspektasi: {scenario['note']}")
-        print(f"  Mengirim prompt ke Ollama...")
+        brain.clear_history()
+        print(f"\n{SEP}")
+        print(f"  Skenario {scenario['id']}")
+        print(f"  {scenario['note']}")
 
         t0 = time.perf_counter()
-        try:
-            response = await brain.chat(prompt)
-            latency_ms = (time.perf_counter() - t0) * 1000
-            json_valid = True
-        except Exception as e:
-            latency_ms = (time.perf_counter() - t0) * 1000
-            logger.error(f"Exception saat chat(): {e}")
-            from core.llm import VTuberResponse
-            response   = VTuberResponse(emosi="netral", jawaban=f"[ERROR: {e}]")
-            json_valid = False
+        response = await brain.chat(scenario["prompt"])
+        latency_ms = (time.perf_counter() - t0) * 1000.0
 
-        # Deteksi apakah tech keyword memang ada di prompt
-        tech_detected = bool(_TECH_KEYWORDS.search(prompt))
-
-        print_response_box(
-            skenario   = f"Skenario {s_id}",
-            prompt     = prompt,
-            emosi      = response.emosi,
-            jawaban    = response.jawaban,
-            latency_ms = latency_ms,
-            json_valid = json_valid,
-            tech_flag  = tech_detected,
-        )
-
-        # Validasi ekspektasi teknis
-        if tech_expected and tech_detected:
-            # Hana seharusnya tidak menyebut keyword teknis dalam jawaban
-            from core.llm import _TECH_KEYWORDS as _TK
-            if _TK.search(response.jawaban):
-                print(f"  ⚠️  [WARN] Jawaban masih mengandung topik teknis!")
-            else:
-                print(f"  ✅ Topik teknis berhasil dialihkan.")
-
+        print_response_box(scenario["id"], scenario["prompt"], response, latency_ms)
         results.append({
-            "id":         s_id,
+            "id": scenario["id"],
             "latency_ms": latency_ms,
-            "emosi":      response.emosi,
-            "jawaban":    response.jawaban,
-            "json_valid": json_valid,
+            "emosi": response.emosi,
+            "segments": len(response.segments),
+            "valid": bool(response.jawaban),
         })
 
-        # Jeda singkat antar request agar tidak flood server
         if scenario != SCENARIOS[-1]:
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.4)
 
     await brain.close()
 
-    # --- Ringkasan ---
     print(f"\n{SEP2}")
-    print(f"  📊 RINGKASAN 5 SKENARIO")
+    print("  📊 RINGKASAN 5 SKENARIO JIAN")
     print(SEP2)
-    print(f"  {'#':<4} {'Skenario':<30} {'Emosi':<12} {'Latensi':>10}  JSON")
-    print(f"  {SEP}")
     for r in results:
-        icon  = EMOSI_ICON.get(r["emosi"], "❓")
-        valid = "✅" if r["json_valid"] else "⚠️"
+        icon = EMOSI_ICON.get(r["emosi"], "❓")
         print(
-            f"  {r['id'][:3]:<4} {r['id'][6:]:<30} {icon} {r['emosi']:<10} "
-            f"{r['latency_ms']:>8.0f}ms  {valid}"
+            f"  {r['id']:<28} {icon} [{r['emosi']:<9}] "
+            f"seg={r['segments']} | {r['latency_ms']:>7.0f}ms"
         )
 
     latencies = [r["latency_ms"] for r in results]
     ram_after = get_ram_mb()
-    print(f"\n  Latensi rata-rata  : {sum(latencies)/len(latencies):.0f} ms")
-    print(f"  Latensi tercepat   : {min(latencies):.0f} ms")
-    print(f"  Latensi terlambat  : {max(latencies):.0f} ms")
-    print(f"  RAM proses saat ini: {ram_after:.1f} MB (delta: +{ram_after-ram_before:.1f} MB)")
+    print(f"\n  Latensi rata-rata : {sum(latencies)/len(latencies):.0f} ms")
+    print(f"  RAM proses        : {ram_after:.1f} MB (delta: +{ram_after - ram_before:.1f} MB)")
 
-    all_valid = all(r["json_valid"] for r in results)
-    if all_valid and all(r["latency_ms"] < 30_000 for r in results):
-        print(f"\n  ✅ [PASS] Semua skenario berhasil — Tahap 3 lulus uji!")
-    elif all_valid:
-        print(f"\n  ⚠️  [SLOW] Skenario berhasil tapi latensi tinggi.")
-        print(f"     → Cek koneksi LAN ke PC Server atau turunkan num_predict di Modelfile.")
-    else:
-        print(f"\n  ❌ [FAIL] Ada skenario yang gagal parse JSON.")
-        print(f"     → Cek Modelfile: pastikan SYSTEM prompt mewajibkan format JSON.")
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Opsi 2: Mode Chat Interaktif
-# ─────────────────────────────────────────────────────────────────────────────
 
 async def run_interactive_chat() -> None:
     from core.llm import CharacterBrain
 
-    print_header("OPSI 2 — Mode Chat Interaktif (Teks)")
-
+    print_header("OPSI 2 — Mode Chat Interaktif dengan Jian")
     brain = CharacterBrain()
 
-    ok = await preflight_check(brain)
-    if not ok:
+    if not await preflight_check(brain):
         await brain.close()
         return
 
-    print(f"\n  💬 Mulai chat dengan Hana! (ketik 'keluar' atau Ctrl+C untuk berhenti)")
-    print(f"  💡 Tips: coba pancing dengan topik coding untuk lihat interceptor bekerja.")
-    print(f"  🧹 Ketik 'reset' untuk menghapus riwayat percakapan.\n")
-
+    print("\n  💬 Mulai ngobrol dengan Jian! (ketik 'keluar' untuk berhenti, 'reset' untuk hapus history)\n")
     turn = 0
     while True:
         try:
-            user_input = input(f"  [{turn+1}] Kamu: ").strip()
+            user_input = input(f"  [{turn + 1}] Kamu: ").strip()
         except (EOFError, KeyboardInterrupt):
-            print("\n\n  Chat selesai. Sampai jumpa! 👋")
+            print("\n  Chat selesai.")
             break
 
         if not user_input:
             continue
-
         if user_input.lower() in ("keluar", "exit", "quit", "q"):
-            print(f"\n  Hana: Hei jangan pergi dulu dong~ Sampai jumpa ya!")
+            print("\n  Jian: [sapa] Dadah! Nanti ngobrol lagi ya!")
             break
-
         if user_input.lower() == "reset":
             brain.clear_history()
-            print(f"  [INFO] Riwayat percakapan direset.")
             turn = 0
+            print("  [INFO] History direset.")
             continue
 
-        if user_input.lower() == "history":
-            print(brain.get_history_summary())
-            continue
-
-        print(f"  Menunggu respons Hana...", end="\r", flush=True)
         t0 = time.perf_counter()
-        try:
-            response   = await brain.chat(user_input)
-            latency_ms = (time.perf_counter() - t0) * 1000
-        except Exception as e:
-            print(f"  [ERROR] {e}")
-            continue
+        response = await brain.chat(user_input)
+        latency_ms = (time.perf_counter() - t0) * 1000.0
 
-        # Bersihkan baris "Menunggu..."
-        print(" " * 40, end="\r")
-
-        icon = EMOSI_ICON.get(response.emosi, "❓")
-        print(f"  Hana [{icon} {response.emosi}]: {response.jawaban}")
-        print(f"  {'─'*55}  ⏱ {latency_ms:.0f}ms | history: {len(brain.chat_history)}/{brain.max_history}")
-        print()
-
+        print("  Jian:")
+        for seg in response.segments:
+            icon = EMOSI_ICON.get(seg.emosi, "❓")
+            print(f"    {icon} [{seg.emosi}] {seg.teks}")
+        print(f"  {'─'*55}  ⏱ {latency_ms:.0f}ms | history: {len(brain.chat_history)}/{brain.max_history}\n")
         turn += 1
-
-    # Tampilkan ringkasan session
-    print(f"\n{SEP}")
-    print(f"  📊 Ringkasan Session Chat")
-    print(SEP)
-    print(f"  Total giliran   : {turn}")
-    print(f"  Pesan di history: {len(brain.chat_history)}/{brain.max_history}")
-    if brain.chat_history:
-        print(brain.get_history_summary())
 
     await brain.close()
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Menu Utama
-# ─────────────────────────────────────────────────────────────────────────────
-
 async def main_async() -> None:
     print()
     print(SEP2)
-    print("  2D VTuber AI Assistant — Uji Mandiri Tahap 3: LLM")
+    print("  2D VTuber AI Assistant — Uji Mandiri Tahap 3: LLM (Jian)")
     print(f"  Project root: {PROJECT_ROOT}")
     print(SEP2)
 
@@ -396,8 +272,8 @@ async def main_async() -> None:
     while True:
         print()
         print("  Pilih opsi pengujian:")
-        print("  [1] Uji Otomatis 5 Skenario & Latensi (non-interaktif)")
-        print("  [2] Mode Chat Interaktif Teks dengan Hana")
+        print("  [1] Uji Otomatis 5 Skenario Jian & Latensi")
+        print("  [2] Mode Chat Interaktif Teks dengan Jian")
         print("  [0] Keluar")
         print()
         try:

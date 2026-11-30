@@ -15,7 +15,7 @@ Gunakan:
     from core.avatar import AvatarController
     avatar = AvatarController()
     avatar.set_emotion("senang")
-    avatar.show_subtitle("Hana", "Halo semua!")
+    avatar.show_subtitle("Jian", "Halo semua!")
 """
 
 from __future__ import annotations
@@ -30,10 +30,28 @@ from loguru import logger
 VALID_EMOTIONS: set[str] = {
     "netral",
     "senang",
-    "kesal",
-    "kaget",
     "malu",
-    "berpikir",
+    "cinta",
+    "sapa",
+    "pikir",
+    "sombong",
+    "melet",
+    "cemberut",
+    "kesal",
+    "marah",
+    "suram",
+    "nangis",
+    "kaget",
+    "mimisan",
+}
+
+_EMOTION_ALIASES: dict[str, str] = {
+    "berpikir": "pikir",
+    "sedih": "nangis",
+    "bahagia": "senang",
+    "gembira": "senang",
+    "terkejut": "kaget",
+    "bingung": "pikir",
 }
 
 
@@ -117,9 +135,10 @@ class AvatarController:
     def set_emotion(self, emotion: str) -> None:
         """
         Ubah ekspresi wajah karakter.
-        Nilai valid: netral, senang, kesal, kaget, malu, berpikir (fallback: netral).
+        Mendukung seluruh 15 tag ekspresi Jian (fallback: netral).
         """
         normalized = str(emotion or "netral").strip().lower()
+        normalized = _EMOTION_ALIASES.get(normalized, normalized)
         if normalized not in VALID_EMOTIONS:
             logger.warning(f"Emosi '{emotion}' tidak dikenal, fallback ke 'netral'.")
             normalized = "netral"

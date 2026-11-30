@@ -187,7 +187,7 @@ class DesktopAppWindow:
         on_toggle_mute: Optional[Callable[[bool], None]] = None,
         on_stop_speaking: Optional[Callable[[], None]] = None,
         on_close: Optional[Callable[[], None]] = None,
-        title: str = "Hana — 2D VTuber AI Assistant",
+        title: str = "Jian — 2D VTuber AI Assistant",
     ) -> None:
         self.avatar: AvatarController = avatar or AvatarController()
         self.title: str = title

@@ -44,12 +44,21 @@ from core.avatar import AvatarController
 from ui.app_window import DesktopAppWindow
 
 EMOTION_DEMO_STEPS = [
-    ("netral", "Halo! Aku Hana. Ini ekspresi netral aku sebelum kita ngobrol~"),
-    ("senang", "Yeay! Aku senang banget hari ini bisa tampil langsung di desktop kamu!"),
-    ("kesal", "Hmph! Jangan godain aku soal coding terus dong, bikin pusing tau!"),
-    ("kaget", "Eh?! Beneran kamu mau traktir aku matcha hari ini?!"),
-    ("malu", "A-apaan sih bilang kayak gitu tiba-tiba... jadi malu tau~"),
-    ("berpikir", "Hmm... enaknya habis ini kita ngobrolin anime atau makanan ya?"),
+    ("sapa", "Halo juga! Ini ekspresi sapa aku sambil melambai~"),
+    ("netral", "Kalau lagi ngobrol santai biasa, ekspresiku seperti ini."),
+    ("senang", "Yeay! Aku senang banget bisa tampil langsung di desktop kamu!"),
+    ("malu", "Eh, dipuji begitu jadi salah tingkah nih aku..."),
+    ("cinta", "Semangat terus ya ngerjain proyeknya, aku dukung penuh!"),
+    ("pikir", "Hmm, bentar ya... aku lagi mikir dulu nih."),
+    ("sombong", "Heh, soal beginian mah gampang banget buat aku!"),
+    ("melet", "Wleee! Kena tipu kan barusan, bercanda kok!"),
+    ("cemberut", "Hmph! Masa aku dicuekin sih, pipi aku ngembang nih."),
+    ("kesal", "Dih, receh banget sih candaan kamu hari ini."),
+    ("marah", "Eh jangan keterlaluan gitu dong, aku beneran negur nih!"),
+    ("suram", "Aduh, nyesek banget rasanya kalau file kerjaan lupa di-save..."),
+    ("nangis", "Huhu, sabar ya, semoga masih ada salinan otomatisnya."),
+    ("kaget", "Hah, seriusan?! Kok bisa tiba-tiba mati sih laptopnya?!"),
+    ("mimisan", "Wah gila, hasilnya keren banget sampai bikin syok!"),
 ]
 
 
@@ -84,19 +93,19 @@ def run_ui_simulation(
         logger.error("Timeout menunggu AvatarController siap.")
         return
 
-    logger.info("Memulai simulasi Tahap 5 (6 emosi + lip-sync)...")
+    logger.info("Memulai simulasi Tahap 5 (15 ekspresi Jian + lip-sync)...")
 
-    # --- 1. Uji 6 Perubahan Ekspresi + Subtitle tiap 2 detik ---
-    avatar.set_status("Uji Ekspresi...")
+    # --- 1. Uji 15 Perubahan Ekspresi + Subtitle tiap 1.5 detik ---
+    avatar.set_status("Uji Ekspresi Jian...")
+    total_steps = len(EMOTION_DEMO_STEPS)
     for idx, (emotion, subtitle) in enumerate(EMOTION_DEMO_STEPS, start=1):
         if stop_event.is_set():
             return
-        logger.info(f"[{idx}/6] Emosi -> {emotion}")
+        logger.info(f"[{idx}/{total_steps}] Emosi -> {emotion}")
         avatar.set_emotion(emotion)
-        avatar.show_subtitle("Hana", subtitle)
+        avatar.show_subtitle("Jian", subtitle)
 
-        # Tunggu 2 detik sambil tetap responsif terhadap stop_event
-        if stop_event.wait(2.0):
+        if stop_event.wait(1.5):
             return
 
     # --- 2. Uji Simulasi Lip-Sync Gelombang (0.0 - 1.0) ---
@@ -105,7 +114,7 @@ def run_ui_simulation(
     logger.info("Memulai simulasi gelombang lip-sync (0.0 - 1.0)...")
     avatar.set_emotion("senang")
     avatar.set_status("Berbicara... (Simulasi)")
-    avatar.show_subtitle("Hana", "Tes gerakan mulut lip-sync dari 0.0 sampai 1.0 secara mulus!")
+    avatar.show_subtitle("Jian", "Tes gerakan mulut lip-sync dari 0.0 sampai 1.0 secara mulus!")
 
     sim_start = time.perf_counter()
     while time.perf_counter() - sim_start < 2.6:
@@ -132,11 +141,11 @@ def run_ui_simulation(
             voice_ref["voice"] = voice
             voice.load()
 
-            test_line = "Halo! Aku Hana, sekarang mulut aku bergerak sinkron dengan suara asli dari Piper!"
+            test_line = "Halo! Aku Jian, sekarang mulut aku bergerak sinkron dengan suara asli dari Piper!"
             logger.info("Aset Piper ditemukan — mengucapkan kalimat uji dengan lip-sync RMS asli...")
             avatar.set_emotion("senang")
             avatar.set_status("Berbicara...")
-            avatar.show_subtitle("Hana", test_line)
+            avatar.show_subtitle("Jian", test_line)
 
             voice.speak(
                 test_line,
@@ -157,7 +166,7 @@ def run_ui_simulation(
         avatar.set_emotion("netral")
         avatar.set_status("Siap")
         avatar.show_subtitle(
-            "Hana",
+            "Jian",
             "Simulasi Tahap 5 selesai! Coba geser aku atau klik tombol Mute / Stop / ×.",
         )
         logger.success("Simulasi Tahap 5 selesai. Jendela tetap terbuka untuk uji interaktif.")

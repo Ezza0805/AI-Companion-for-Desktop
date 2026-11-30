@@ -45,6 +45,10 @@ VALID_EMOTIONS: set[str] = {
     "mimisan",
 }
 
+# Kondisi netral kanonik internal `netral`; `neutral` diterima sebagai alias.
+# reset() memanggil set_emotion("neutral") yang memetakan ke `netral`.
+NEUTRAL_EMOTION = "neutral"
+
 _EMOTION_ALIASES: dict[str, str] = {
     "berpikir": "pikir",
     "sedih": "nangis",
@@ -52,7 +56,54 @@ _EMOTION_ALIASES: dict[str, str] = {
     "gembira": "senang",
     "terkejut": "kaget",
     "bingung": "pikir",
+    # Alias netral
+    "neutral": "netral",
+    "netral": "netral",
+    "reset": "netral",
+    "normal": "netral",
+    # Alias 14 preset ekspresi & gesture model 简 (nama uji → kunci kanonik)
+    "happy": "senang",
+    "blush": "malu",
+    "love": "cinta",
+    "angry": "marah",
+    "gloomy": "suram",
+    "annoyed": "kesal",
+    "cry": "nangis",
+    "nosebleed": "mimisan",
+    "hand_right": "sapa",
+    "hand_left": "pikir",
+    "shock": "kaget",
+    "smug": "sombong",
+    "playful": "melet",
+    "pout": "cemberut",
+    # Alias kunci ekspresi `.exp3.json` model 简 (nama file/Chinese → kunci kanonik)
+    "星星眼": "senang",
+    "脸红": "malu",
+    "爱心眼": "cinta",
+    "生气": "marah",
+    "脸黑": "suram",
+    "白眼": "kesal",
+    "泪": "nangis",
+    "血": "mimisan",
+    "右手": "sapa",
+    "左手": "pikir",
 }
+
+# Parameter VBridger (Live2D Cubism) yang diuji.
+VBRIDGER_MOUTH_X = "ParamMouthX"
+VBRIDGER_TONGUE_OUT = "ParamTongueOut"
+VBRIDGER_CHEEK_PUFF = "ParamCheekPuff"
+VBRIDGER_SWITCH_21 = "ParamSwitch21"
+VBRIDGER_MOUTH_OPEN_Y = "ParamMouthOpenY"
+
+# Parameter VBridger yang dibersihkan saat reset().
+_VBRIDGER_RESET_PARAMS: tuple[str, ...] = (
+    VBRIDGER_MOUTH_X,
+    VBRIDGER_TONGUE_OUT,
+    VBRIDGER_CHEEK_PUFF,
+    VBRIDGER_SWITCH_21,
+    VBRIDGER_MOUTH_OPEN_Y,
+)
 
 
 class AvatarController:
@@ -64,7 +115,18 @@ class AvatarController:
     lock saat memanggil evaluate_js.
     """
 
-    def __init__(self, mouth_min_interval_sec: float = 0.022) -> None:
+    def __init__(
+        self,
+        backend: str = "pywebview",
+        mouth_min_interval_sec: float = 0.022,
+    ) -> None:
+        self.backend: str = str(backend or "pywebview").strip().lower()
+        if self.backend != "pywebview":
+            logger.warning(
+                f"Backend '{backend}' belum didukung; memakai 'pywebview'."
+            )
+            self.backend = "pywebview"
+
         self._window: Any = None
         self._state_lock = threading.Lock()
         self._ready_event = threading.Event()
@@ -187,6 +249,93 @@ class AvatarController:
             normalized = min(1.0, (rms - noise_floor) * gain)
 
         self.set_mouth_open(normalized)
+
+    def set_lip_sync(self, rms_value: float, *, gain: float = 1.0) -> None:
+        """
+        Sinkronisasi bibir (lip-sync) dari nilai RMS audio.
+
+        Menerima nilai RMS (mis. gelombang sinus RMS yang dikirim tiap 40 ms),
+        men-clamp ke rentang [0.0, 1.0], lalu meneruskan ke
+        `window.setMouthOpen(...)` → parameter `ParamMouthOpenY` Live2D.
+        Kemulusan gerakan dihasilkan rate-limiting ringan di `set_mouth_open`
+        ditambah smoothing sisi JS, sehingga `ParamMouthOpenY` bergerak halus.
+        """
+        try:
+            rms = float(rms_value) * float(gain)
+        except (TypeError, ValueError):
+            rms = 0.0
+
+        clamped = max(0.0, min(1.0, rms))
+        self.set_mouth_open(clamped)
+
+    # ------------------------------------------------------------------
+    # Parameter VBridger (Live2D Cubism)
+    # ------------------------------------------------------------------
+
+    def set_vbridger_param(self, name: str, value: float) -> None:
+        """Set satu parameter VBridger/Cubism langsung (mis. ParamSwitch21)."""
+        param = json.dumps(str(name or ""), ensure_ascii=False)
+        try:
+            val = float(value)
+        except (TypeError, ValueError):
+            val = 0.0
+        self._eval_js(
+            f"window.setVBridgerParam && window.setVBridgerParam({param}, {val:.4f});"
+        )
+
+    def set_vbridger_mouth(
+        self,
+        mouth_x: float,
+        tongue_out: float,
+        cheek_puff: float,
+    ) -> None:
+        """
+        Kontrol langsung parameter VBridger mulut sekaligus.
+
+        Argumen (rentang 0.0 – 1.0, di-clamp):
+            mouth_x    : ParamMouthX    – deformasi sudut mulut
+            tongue_out : ParamTongueOut – julurkan lidah
+            cheek_puff : ParamCheekPuff – kembungkan pipi
+        """
+        try:
+            mx = max(0.0, min(1.0, float(mouth_x)))
+        except (TypeError, ValueError):
+            mx = 0.0
+        try:
+            ton = max(0.0, min(1.0, float(tongue_out)))
+        except (TypeError, ValueError):
+            ton = 0.0
+        try:
+            cp = max(0.0, min(1.0, float(cheek_puff)))
+        except (TypeError, ValueError):
+            cp = 0.0
+
+        self._eval_js(
+            f"window.setVBridgerMouth && "
+            f"window.setVBridgerMouth({mx:.4f}, {ton:.4f}, {cp:.4f});"
+        )
+
+    # ------------------------------------------------------------------
+    # Reset
+    # ------------------------------------------------------------------
+
+    def reset(self) -> None:
+        """
+        Kembalikan avatar ke kondisi `neutral` (`netral`).
+
+        - ekspresi/gesture → netral
+        - mulut ditutup (ParamMouthOpenY = 0)
+        - parameter VBridger mulut & switch dibersihkan
+        - status HUD dikembalikan ke 'Siap'
+        """
+        self.set_emotion(NEUTRAL_EMOTION)  # 'neutral' → netral
+        self.set_mouth_open(0.0)
+        self.set_lip_sync(0.0)
+        self.set_vbridger_mouth(0.0, 0.0, 0.0)
+        for param in _VBRIDGER_RESET_PARAMS:
+            self.set_vbridger_param(param, 0.0)
+        self._eval_js("window.resetAvatar && window.resetAvatar();")
+        self.set_status("Siap")
 
     def show_subtitle(self, speaker: str, text: str) -> None:
         """Perbarui teks subtitle percakapan pada Floating Mini-HUD."""

@@ -125,6 +125,18 @@ class JsApi:
             "muted": self.is_muted,
         }
 
+    def on_avatar_ready(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """
+        Dipanggil dari jembatan JavaScript (avatar.js) saat renderer avatar
+        selesai dimuat (DOM + model `.model3.json` / fallback + `.exp3.json`)
+        dan siap menerima perintah dari Python.
+
+        Menandai `AvatarController.mark_ready()`, sehingga
+        `controller.wait_until_ready(timeout=...)` dari worker thread terpenuhi.
+        """
+        self._avatar.mark_ready()
+        return {"ready": True}
+
     def toggle_mute(self) -> dict[str, Any]:
         """Toggle status mute mikrofon dan teruskan ke callback Python."""
         self.is_muted = not self.is_muted
@@ -320,7 +332,11 @@ class DesktopAppWindow:
         self.avatar.attach_window(self.window)
 
         def _on_loaded() -> None:
-            self.avatar.mark_ready()
+            # Catatan: `mark_ready()` TIDAK dipanggil di sini.
+            # Sinyal readiness avatar berasal dari jembatan JavaScript
+            # (`JsApi.on_avatar_ready` dipanggil avatar.js saat renderer siap),
+            # sehingga `wait_until_ready()` menunggu model `.model3.json` +
+            # `.exp3.json` benar-benar selesai dimuat.
             if on_ready is not None:
                 threading.Thread(
                     target=on_ready,
@@ -357,3 +373,45 @@ class DesktopAppWindow:
     def close(self) -> None:
         """Tutup jendela dari kode Python."""
         self.api.close_app()
+
+
+# ---------------------------------------------------------------------------
+# Helper: buat jendela avatar transparan
+# ---------------------------------------------------------------------------
+
+def create_avatar_window(
+    avatar: Optional[AvatarController] = None,
+    *,
+    on_ready: Optional[Callable[[], None]] = None,
+    title: str = "Jian — 2D VTuber AI Assistant",
+    on_toggle_mute: Optional[Callable[[bool], None]] = None,
+    on_stop_speaking: Optional[Callable[[], None]] = None,
+    on_close: Optional[Callable[[], None]] = None,
+) -> DesktopAppWindow:
+    """
+    Buat jendela desktop transparan (frameless, shadow=False, easy_drag=False,
+    always-on-top) untuk avatar Live2D model `简`, lalu kembalikan
+    `DesktopAppWindow`.
+
+    Jendela transparan dibuat dengan `webview.create_window(transparent=True,
+    frameless=True, shadow=False, easy_drag=False, ...)`. Static HTTP server
+    lokal untuk `resources/` dijalankan otomatis agar pemuatan `简.model3.json`
+    dan file `.exp3.json` bebas dari pemblokiran CORS file lokal.
+
+    WAJIB dipanggil sebelum `webview.start(...)`. Event loop dijalankan
+    terpisah, mis. `webview.start(http_server=True, debug=False)`.
+
+    Readiness tidak dipastikan di sini; tunggu sinyal dari jembatan JavaScript
+    `on_avatar_ready` lewat `avatar.wait_until_ready(timeout=...)`.
+    """
+    controller = avatar if avatar is not None else AvatarController(backend="pywebview")
+
+    app = DesktopAppWindow(
+        avatar=controller,
+        on_toggle_mute=on_toggle_mute,
+        on_stop_speaking=on_stop_speaking,
+        on_close=on_close,
+        title=title,
+    )
+    app.create(on_ready=on_ready)
+    return app

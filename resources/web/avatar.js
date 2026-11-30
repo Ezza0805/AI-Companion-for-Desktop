@@ -44,7 +44,66 @@
     gembira: "senang",
     terkejut: "kaget",
     bingung: "pikir",
+    // Alias netral
+    neutral: "netral",
+    netral: "netral",
+    reset: "netral",
+    normal: "netral",
+    // Alias 14 preset ekspresi & gesture model 简
+    happy: "senang",
+    blush: "malu",
+    love: "cinta",
+    angry: "marah",
+    gloomy: "suram",
+    annoyed: "kesal",
+    cry: "nangis",
+    nosebleed: "mimisan",
+    hand_right: "sapa",
+    hand_left: "pikir",
+    shock: "kaget",
+    smug: "sombong",
+    playful: "melet",
+    pout: "cemberut",
+    // Alias nama `.exp3.json` model 简 (Chinese)
+    星星眼: "senang",
+    脸红: "malu",
+    爱心眼: "cinta",
+    生气: "marah",
+    脸黑: "suram",
+    白眼: "kesal",
+    泪: "nangis",
+    血: "mimisan",
+    右手: "sapa",
+    左手: "pikir",
   };
+
+  // Pemetaan kunci kanonik -> kandidat nama ekspresi `.exp3.json` pada model 简.
+  // Live2D `model.expression(name)` membutuhkan `Name` yang cocok; kita coba
+  // beberapa kandidat (kunci kanonik, nama file Chinese, preset English).
+  const EXPRESSION_NAME_CANDIDATES = {
+    senang: ["senang", "星星眼", "happy"],
+    malu: ["malu", "脸红", "blush"],
+    cinta: ["cinta", "爱心眼", "love"],
+    marah: ["marah", "生气", "angry"],
+    suram: ["suram", "脸黑", "gloomy"],
+    kesal: ["kesal", "白眼", "annoyed"],
+    nangis: ["nangis", "泪", "cry"],
+    mimisan: ["mimisan", "血", "nosebleed"],
+    sapa: ["sapa", "右手", "hand_right"],
+    pikir: ["pikir", "左手", "hand_left"],
+    sombong: ["sombong", "smug"],
+    melet: ["melet", "playful"],
+    cemberut: ["cemberut", "pout"],
+    kaget: ["kaget", "shock"],
+    netral: ["netral", "neutral"],
+  };
+
+  // Parameter VBridger (Live2D Cubism) yang didukung.
+  const VBRIDGER_MOUTH_X = "ParamMouthX";
+  const VBRIDGER_TONGUE_OUT = "ParamTongueOut";
+  const VBRIDGER_CHEEK_PUFF = "ParamCheekPuff";
+  const VBRIDGER_SWITCH_21 = "ParamSwitch21";
+  const VBRIDGER_MOUTH_OPEN_Y = "ParamMouthOpenY";
 
   const state = {
     emotion: "netral",
@@ -175,7 +234,7 @@
   // Global JS API (dipanggil dari Python)
   // --------------------------------------------------------------------------
 
-  window.setEmotion = function (emotion) {
+  window.setEmotion = async function (emotion) {
     let normalized = String(emotion || "netral").trim().toLowerCase();
     if (EMOTION_ALIASES[normalized]) {
       normalized = EMOTION_ALIASES[normalized];
@@ -188,12 +247,78 @@
     applyEmotionBadge(nextEmotion);
 
     if (state.useLive2D && state.live2dModel) {
+      await applyLive2DExpression(state.live2dModel, nextEmotion);
+    }
+  };
+
+  // Terapkan ekspresi `.exp3.json` pada model Live2D `简`, mencoba beberapa
+  // kandidat nama. `model.expression()` mengembalikan Promise<boolean>; kita
+  // `await` dan lanjut ke kandidat berikutnya bila tidak cocok.
+  // Error dibungkam karena tidak semua model punya ekspresi itu.
+  async function applyLive2DExpression(model, emotion) {
+    if (!model || typeof model.expression !== "function") return false;
+    const candidates = EXPRESSION_NAME_CANDIDATES[emotion] || [emotion];
+    for (const name of candidates) {
       try {
-        if (typeof state.live2dModel.expression === "function") {
-          state.live2dModel.expression(nextEmotion);
-        }
+        const ok = await model.expression(name);
+        if (ok !== false) return true;
       } catch (_) {}
     }
+    return false;
+  }
+
+  // --------------------------------------------------------------------------
+  // Parameter VBridger (Live2D Cubism) — kontrol langsung dari Python
+  // --------------------------------------------------------------------------
+
+  function getCoreModel() {
+    if (!state.useLive2D || !state.live2dModel) return null;
+    const internal = state.live2dModel.internalModel;
+    if (!internal) return null;
+    return internal.coreModel || null;
+  }
+
+  function setVBridgerParam(name, value) {
+    const core = getCoreModel();
+    if (!core || typeof core.setParameterValueById !== "function") return false;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return false;
+    try {
+      core.setParameterValueById(String(name), num);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function setVBridgerMouth(mouthX, tongueOut, cheekPuff) {
+    const mx = clamp01(mouthX);
+    const ton = clamp01(tongueOut);
+    const cp = clamp01(cheekPuff);
+    const okX = setVBridgerParam(VBRIDGER_MOUTH_X, mx);
+    const okT = setVBridgerParam(VBRIDGER_TONGUE_OUT, ton);
+    const okC = setVBridgerParam(VBRIDGER_CHEEK_PUFF, cp);
+    return okX || okT || okC;
+  }
+
+  window.setVBridgerParam = setVBridgerParam;
+  window.setVBridgerMouth = setVBridgerMouth;
+
+  // Alias lip-sync eksplisit (setara dengan setMouthOpen -> ParamMouthOpenY).
+  window.setLipSync = function (value) {
+    window.setMouthOpen(clamp01(value));
+    setVBridgerParam(VBRIDGER_MOUTH_OPEN_Y, clamp01(value));
+  };
+
+  // Reset penuh ke kondisi netral.
+  window.resetAvatar = function () {
+    window.setEmotion("netral");
+    window.setMouthOpen(0.0);
+    setVBridgerParam(VBRIDGER_MOUTH_OPEN_Y, 0.0);
+    setVBridgerParam(VBRIDGER_MOUTH_X, 0.0);
+    setVBridgerParam(VBRIDGER_TONGUE_OUT, 0.0);
+    setVBridgerParam(VBRIDGER_CHEEK_PUFF, 0.0);
+    setVBridgerParam(VBRIDGER_SWITCH_21, 0.0);
   };
 
   window.setMouthOpen = function (value) {
@@ -933,8 +1058,9 @@
   }
 
   window.addEventListener("pywebviewready", async () => {
-    if (window.pywebview && window.pywebview.api && window.pywebview.api.get_initial_config) {
-      try {
+    // 1. Muat konfigurasi awal + model `简` (.model3.json + .exp3.json)
+    try {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.get_initial_config) {
         const cfg = await window.pywebview.api.get_initial_config();
         if (cfg) {
           if (typeof cfg.muted === "boolean") {
@@ -944,9 +1070,19 @@
             await loadAvatarModel(cfg.model_url);
           }
         }
-      } catch (err) {
-        console.warn("get_initial_config gagal:", err);
       }
+    } catch (err) {
+      console.warn("get_initial_config gagal:", err);
+    }
+
+    // 2. Sinyal ke Python: renderer siap menerima perintah
+    //    (jembatan JavaScript `on_avatar_ready` -> AvatarController.mark_ready).
+    try {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.on_avatar_ready) {
+        await window.pywebview.api.on_avatar_ready({ useLive2D: state.useLive2D });
+      }
+    } catch (err) {
+      console.warn("on_avatar_ready gagal:", err);
     }
   });
 

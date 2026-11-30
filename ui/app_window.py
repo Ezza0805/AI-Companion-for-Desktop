@@ -1,0 +1,359 @@
+"""
+ui/app_window.py — DesktopAppWindow & JsApi (PyWebView Desktop Pet)
+====================================================================
+Mengelola jendela desktop transparan tanpa bingkai (frameless) menggunakan
+Edge WebView2 bawaan Windows via pywebview.
+
+Fitur utama:
+  - Jendela frameless, transparan, always-on-top, di pojok kanan bawah layar.
+  - Mini HTTP server lokal ringan untuk menyajikan resources/web & resources/avatar
+    tanpa kendala CORS pada file:// URI.
+  - JsApi untuk komunikasi tombol HUD JS -> Python (toggle_mute, stop_speaking, close_app).
+
+Gunakan:
+    from core.avatar import AvatarController
+    from ui.app_window import DesktopAppWindow
+
+    avatar = AvatarController()
+    app = DesktopAppWindow(avatar=avatar)
+    app.run(on_ready=my_background_func)
+"""
+
+from __future__ import annotations
+
+import functools
+import http.server
+import os
+import socketserver
+import threading
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import webview
+from dotenv import load_dotenv
+from loguru import logger
+
+from core.avatar import AvatarController
+
+# ---------------------------------------------------------------------------
+# Load .env
+# ---------------------------------------------------------------------------
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_RESOURCES_DIR = _PROJECT_ROOT / "resources"
+_ENV_PATH = _PROJECT_ROOT / ".env"
+load_dotenv(dotenv_path=_ENV_PATH, override=False)
+
+
+# ---------------------------------------------------------------------------
+# Helpers konfigurasi .env
+# ---------------------------------------------------------------------------
+
+def _env_int(key: str, default: int) -> int:
+    try:
+        return int(os.environ.get(key, default))
+    except (ValueError, TypeError):
+        return default
+
+
+def _env_bool(key: str, default: bool) -> bool:
+    raw = os.environ.get(key)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_str(key: str, default: str) -> str:
+    return os.environ.get(key, default).strip()
+
+
+# ---------------------------------------------------------------------------
+# Lightweight Local Static Server untuk folder resources/
+# ---------------------------------------------------------------------------
+
+class _QuietResourceHandler(http.server.SimpleHTTPRequestHandler):
+    """HTTP handler sunyi untuk menyajikan folder resources/ lokal."""
+
+    extensions_map = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        ".js": "application/javascript; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".html": "text/html; charset=utf-8",
+        ".moc3": "application/octet-stream",
+        ".png": "image/png",
+    }
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # Hindari spam log terminal setiap request file statis
+        return
+
+
+class _ThreadingStaticServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+# ---------------------------------------------------------------------------
+# JsApi — Bridge JS -> Python untuk tombol Mini-HUD
+# ---------------------------------------------------------------------------
+
+class JsApi:
+    """Objek yang diekspos ke window.pywebview.api di JavaScript."""
+
+    def __init__(
+        self,
+        avatar: AvatarController,
+        model_url: str = "",
+        on_toggle_mute: Optional[Callable[[bool], None]] = None,
+        on_stop_speaking: Optional[Callable[[], None]] = None,
+        on_close: Optional[Callable[[], None]] = None,
+    ) -> None:
+        self._avatar = avatar
+        self._model_url = model_url
+        self._on_toggle_mute = on_toggle_mute
+        self._on_stop_speaking = on_stop_speaking
+        self._on_close = on_close
+        self._window: Any = None
+        self.is_muted: bool = False
+
+    def set_window(self, window: Any) -> None:
+        self._window = window
+
+    def get_initial_config(self) -> dict[str, Any]:
+        """Dipanggil oleh avatar.js saat pywebviewready untuk memuat konfigurasi awal."""
+        return {
+            "model_url": self._model_url,
+            "muted": self.is_muted,
+        }
+
+    def toggle_mute(self) -> dict[str, Any]:
+        """Toggle status mute mikrofon dan teruskan ke callback Python."""
+        self.is_muted = not self.is_muted
+        logger.info(f"HUD tombol Mute diklik -> muted={self.is_muted}")
+
+        if self._on_toggle_mute is not None:
+            try:
+                self._on_toggle_mute(self.is_muted)
+            except Exception as e:
+                logger.warning(f"on_toggle_mute callback error: {e}")
+
+        self._avatar.set_status("Mic Muted" if self.is_muted else "Siap")
+        return {"muted": self.is_muted}
+
+    def stop_speaking(self) -> dict[str, Any]:
+        """Hentikan suara TTS yang sedang diputar dan tutup mulut avatar."""
+        logger.info("HUD tombol Stop Suara diklik.")
+        self._avatar.set_mouth_open(0.0)
+
+        if self._on_stop_speaking is not None:
+            try:
+                self._on_stop_speaking()
+            except Exception as e:
+                logger.warning(f"on_stop_speaking callback error: {e}")
+
+        self._avatar.set_status("Dihentikan")
+        return {"stopped": True}
+
+    def close_app(self) -> dict[str, Any]:
+        """Tutup jendela aplikasi dengan bersih."""
+        logger.info("HUD tombol Tutup diklik.")
+        if self._on_close is not None:
+            try:
+                self._on_close()
+            except Exception as e:
+                logger.warning(f"on_close callback error: {e}")
+
+        self._avatar.mark_closed()
+        if self._window is not None:
+            try:
+                self._window.destroy()
+            except Exception as e:
+                logger.debug(f"window.destroy() warning: {e}")
+        return {"closed": True}
+
+
+# ---------------------------------------------------------------------------
+# DesktopAppWindow — Pengelola Jendela PyWebView
+# ---------------------------------------------------------------------------
+
+class DesktopAppWindow:
+    """
+    Membuat dan menjalankan jendela PyWebView transparan tanpa bingkai
+    di pojok kanan bawah layar.
+    """
+
+    def __init__(
+        self,
+        avatar: Optional[AvatarController] = None,
+        on_toggle_mute: Optional[Callable[[bool], None]] = None,
+        on_stop_speaking: Optional[Callable[[], None]] = None,
+        on_close: Optional[Callable[[], None]] = None,
+        title: str = "Hana — 2D VTuber AI Assistant",
+    ) -> None:
+        self.avatar: AvatarController = avatar or AvatarController()
+        self.title: str = title
+
+        # Baca konfigurasi jendela dari .env
+        self.width: int = max(240, _env_int("WINDOW_WIDTH", 380))
+        self.height: int = max(280, _env_int("WINDOW_HEIGHT", 520))
+        self.always_on_top: bool = _env_bool("WINDOW_ALWAYS_ON_TOP", True)
+        self.avatar_model_raw: str = _env_str("AVATAR_MODEL_PATH", "")
+
+        self._server: Optional[_ThreadingStaticServer] = None
+        self._server_thread: Optional[threading.Thread] = None
+        self._port: int = 0
+
+        model_url = self._resolve_model_url(self.avatar_model_raw)
+        self.api = JsApi(
+            avatar=self.avatar,
+            model_url=model_url,
+            on_toggle_mute=on_toggle_mute,
+            on_stop_speaking=on_stop_speaking,
+            on_close=on_close,
+        )
+        self.window: Any = None
+
+    def _resolve_model_url(self, raw_path: str) -> str:
+        """
+        Ubah AVATAR_MODEL_PATH menjadi URL relatif di static server jika file
+        .model3.json benar-benar ada di dalam folder resources/.
+        """
+        if not raw_path:
+            return ""
+
+        candidate = Path(raw_path)
+        if not candidate.is_absolute():
+            candidate = (_PROJECT_ROOT / candidate).resolve()
+
+        if not candidate.is_file():
+            logger.info(
+                f"AVATAR_MODEL_PATH '{raw_path}' belum tersedia — "
+                "menggunakan avatar 2D animasi Canvas bawaan."
+            )
+            return ""
+
+        try:
+            rel = candidate.relative_to(_RESOURCES_DIR.resolve())
+            url = "/" + rel.as_posix()
+            logger.info(f"Model Live2D terdeteksi: {url}")
+            return url
+        except ValueError:
+            logger.warning(
+                f"AVATAR_MODEL_PATH harus berada di dalam folder resources/: {candidate}"
+            )
+            return ""
+
+    def _start_static_server(self) -> int:
+        """Jalankan static HTTP server lokal untuk folder resources/."""
+        if not _RESOURCES_DIR.is_dir():
+            raise FileNotFoundError(f"Folder resources tidak ditemukan: {_RESOURCES_DIR}")
+
+        handler_cls = functools.partial(
+            _QuietResourceHandler,
+            directory=str(_RESOURCES_DIR),
+        )
+        self._server = _ThreadingStaticServer(("127.0.0.1", 0), handler_cls)
+        self._port = int(self._server.server_address[1])
+
+        self._server_thread = threading.Thread(
+            target=self._server.serve_forever,
+            name="vtuber-static-server",
+            daemon=True,
+        )
+        self._server_thread.start()
+        logger.debug(f"Static resource server berjalan di http://127.0.0.1:{self._port}/")
+        return self._port
+
+    def _stop_static_server(self) -> None:
+        if self._server is not None:
+            try:
+                self._server.shutdown()
+                self._server.server_close()
+            except Exception as e:
+                logger.debug(f"Error saat menutup static server: {e}")
+            finally:
+                self._server = None
+                logger.debug("Static resource server dihentikan.")
+
+    def _compute_bottom_right_position(
+        self, margin_x: int = 20, margin_y: int = 52
+    ) -> tuple[int, int]:
+        """Hitung posisi awal jendela di pojok kanan bawah layar utama."""
+        try:
+            screens = webview.screens
+            if screens:
+                primary = screens[0]
+                pos_x = max(0, int(primary.width) - self.width - margin_x)
+                pos_y = max(0, int(primary.height) - self.height - margin_y)
+                return pos_x, pos_y
+        except Exception as e:
+            logger.debug(f"Gagal membaca resolusi layar: {e}")
+        return 100, 100
+
+    def create(self, on_ready: Optional[Callable[[], None]] = None) -> Any:
+        """Buat instance pywebview Window dan pasang lifecycle event handlers."""
+        port = self._start_static_server()
+        url = f"http://127.0.0.1:{port}/web/index.html"
+        pos_x, pos_y = self._compute_bottom_right_position()
+
+        logger.info(
+            f"Membuat jendela desktop pet: {self.width}x{self.height} "
+            f"di ({pos_x}, {pos_y}) | on_top={self.always_on_top}"
+        )
+
+        self.window = webview.create_window(
+            title=self.title,
+            url=url,
+            js_api=self.api,
+            width=self.width,
+            height=self.height,
+            x=pos_x,
+            y=pos_y,
+            resizable=False,
+            frameless=True,
+            easy_drag=False,
+            shadow=False,
+            transparent=True,
+            on_top=self.always_on_top,
+        )
+
+        self.api.set_window(self.window)
+        self.avatar.attach_window(self.window)
+
+        def _on_loaded() -> None:
+            self.avatar.mark_ready()
+            if on_ready is not None:
+                threading.Thread(
+                    target=on_ready,
+                    name="vtuber-app-ready",
+                    daemon=True,
+                ).start()
+
+        def _on_closed() -> None:
+            self.avatar.mark_closed()
+            self._stop_static_server()
+
+        self.window.events.loaded += _on_loaded
+        self.window.events.closed += _on_closed
+        return self.window
+
+    def run(
+        self,
+        on_ready: Optional[Callable[[], None]] = None,
+        debug: bool = False,
+    ) -> None:
+        """
+        Buat jendela dan jalankan GUI event loop di main thread.
+        Wajib dipanggil dari main thread.
+        """
+        if self.window is None:
+            self.create(on_ready=on_ready)
+
+        try:
+            webview.start(debug=debug)
+        finally:
+            self.avatar.mark_closed()
+            self._stop_static_server()
+
+    def close(self) -> None:
+        """Tutup jendela dari kode Python."""
+        self.api.close_app()

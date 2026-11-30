@@ -1,0 +1,193 @@
+"""
+core/avatar.py — AvatarController: Thread-Safe Python-JS Bridge
+================================================================
+Menghubungkan pipeline Python (STT, LLM, Voice) dengan renderer avatar
+HTML/JS di PyWebView secara thread-safe tanpa race condition maupun deadlock.
+
+Method utama:
+  - set_emotion(emotion)         -> window.setEmotion(...)
+  - set_mouth_open(rms_value)    -> window.setMouthOpen(...)
+  - set_mouth_from_rms(rms)      -> normalisasi RMS audio suara -> set_mouth_open(...)
+  - show_subtitle(speaker, text) -> window.updateSubtitle(...)
+  - set_status(status)           -> window.setStatus(...)
+
+Gunakan:
+    from core.avatar import AvatarController
+    avatar = AvatarController()
+    avatar.set_emotion("senang")
+    avatar.show_subtitle("Hana", "Halo semua!")
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from typing import Any, Optional
+
+from loguru import logger
+
+VALID_EMOTIONS: set[str] = {
+    "netral",
+    "senang",
+    "kesal",
+    "kaget",
+    "malu",
+    "berpikir",
+}
+
+
+class AvatarController:
+    """
+    Pengendali avatar 2D berbasis PyWebView window.evaluate_js(...).
+
+    Seluruh pemanggilan dari background thread aman terhadap kondisi belum siap
+    atau jendela sedang ditutup, serta menghindari deadlock dengan tidak menahan
+    lock saat memanggil evaluate_js.
+    """
+
+    def __init__(self, mouth_min_interval_sec: float = 0.022) -> None:
+        self._window: Any = None
+        self._state_lock = threading.Lock()
+        self._ready_event = threading.Event()
+        self._closed_event = threading.Event()
+        self._mouth_min_interval_sec = max(0.0, float(mouth_min_interval_sec))
+        self._last_mouth_ts: float = 0.0
+
+    # ------------------------------------------------------------------
+    # Lifecycle bindings (dipanggil oleh DesktopAppWindow)
+    # ------------------------------------------------------------------
+
+    def attach_window(self, window: Any) -> None:
+        """Pasang objek pywebview Window sebelum atau saat startup."""
+        with self._state_lock:
+            self._window = window
+            self._closed_event.clear()
+
+    def mark_ready(self) -> None:
+        """Tandai bahwa DOM & avatar.js telah selesai dimuat."""
+        self._ready_event.set()
+        logger.debug("AvatarController siap menerima perintah JS.")
+
+    def mark_closed(self) -> None:
+        """Tandai bahwa jendela telah ditutup agar background thread berhenti aman."""
+        self._closed_event.set()
+        self._ready_event.clear()
+        with self._state_lock:
+            self._window = None
+        logger.debug("AvatarController ditutup.")
+
+    @property
+    def is_ready(self) -> bool:
+        return self._ready_event.is_set() and not self._closed_event.is_set()
+
+    def wait_until_ready(self, timeout: Optional[float] = 10.0) -> bool:
+        """Tunggu hingga halaman avatar siap menerima evaluate_js."""
+        return self._ready_event.wait(timeout=timeout)
+
+    # ------------------------------------------------------------------
+    # Safe JS evaluator
+    # ------------------------------------------------------------------
+
+    def _eval_js(self, script: str) -> None:
+        """
+        Eksekusi kode JavaScript pada jendela PyWebView secara aman.
+        Lock dilepas sebelum evaluate_js dipanggil agar tidak deadlock dengan GUI thread.
+        """
+        if self._closed_event.is_set() or not self._ready_event.is_set():
+            return
+
+        with self._state_lock:
+            win = self._window
+
+        if win is None or self._closed_event.is_set():
+            return
+
+        try:
+            win.evaluate_js(script)
+        except Exception as e:
+            # Selama shutdown jendela, evaluate_js bisa melempar error UI thread; abaikan aman
+            if not self._closed_event.is_set():
+                logger.debug(f"evaluate_js dilewati/error: {e}")
+
+    # ------------------------------------------------------------------
+    # Kontrol Avatar & Mini-HUD
+    # ------------------------------------------------------------------
+
+    def set_emotion(self, emotion: str) -> None:
+        """
+        Ubah ekspresi wajah karakter.
+        Nilai valid: netral, senang, kesal, kaget, malu, berpikir (fallback: netral).
+        """
+        normalized = str(emotion or "netral").strip().lower()
+        if normalized not in VALID_EMOTIONS:
+            logger.warning(f"Emosi '{emotion}' tidak dikenal, fallback ke 'netral'.")
+            normalized = "netral"
+
+        self._eval_js(f"window.setEmotion && window.setEmotion({json.dumps(normalized)});")
+
+    def set_mouth_open(self, rms_value: float, *, gain: float = 1.0) -> None:
+        """
+        Gerakkan bukaan mulut avatar (0.0 sampai 1.0) dengan rate-limiting ringan
+        agar UI thread tetap responsif saat lip-sync berjalan di background thread.
+        """
+        try:
+            val = float(rms_value) * float(gain)
+        except (TypeError, ValueError):
+            val = 0.0
+
+        clamped = max(0.0, min(1.0, val))
+
+        now = time.monotonic()
+        with self._state_lock:
+            # Selalu izinkan nilai 0.0 (menutup mulut) agar tidak tertinggal terbuka
+            if clamped > 0.005 and (now - self._last_mouth_ts) < self._mouth_min_interval_sec:
+                return
+            self._last_mouth_ts = now
+
+        self._eval_js(f"window.setMouthOpen && window.setMouthOpen({clamped:.4f});")
+
+    def set_mouth_from_rms(
+        self,
+        rms_value: float,
+        gain: float = 5.5,
+        noise_floor: float = 0.012,
+    ) -> None:
+        """
+        Konversi amplitudo RMS blok audio mentah dari core/voice.py ke rentang [0.0, 1.0]
+        dengan noise gate ringan sebelum memanggil set_mouth_open.
+        """
+        try:
+            rms = float(rms_value)
+        except (TypeError, ValueError):
+            rms = 0.0
+
+        if rms <= noise_floor:
+            normalized = 0.0
+        else:
+            normalized = min(1.0, (rms - noise_floor) * gain)
+
+        self.set_mouth_open(normalized)
+
+    def show_subtitle(self, speaker: str, text: str) -> None:
+        """Perbarui teks subtitle percakapan pada Floating Mini-HUD."""
+        sp = json.dumps(str(speaker or ""), ensure_ascii=False)
+        tx = json.dumps(str(text or ""), ensure_ascii=False)
+        self._eval_js(f"window.updateSubtitle && window.updateSubtitle({sp}, {tx});")
+
+    def set_status(self, status: str) -> None:
+        """Perbarui indikator status pada Floating Mini-HUD."""
+        st = json.dumps(str(status or "Siap"), ensure_ascii=False)
+        self._eval_js(f"window.setStatus && window.setStatus({st});")
+
+    def set_muted_ui(self, muted: bool) -> None:
+        """Sinkronkan tampilan tombol Mute/Unmute di HUD dari Python."""
+        flag = "true" if muted else "false"
+        self._eval_js(f"window.setMutedState && window.setMutedState({flag});")
+
+    def load_model(self, model_url: str) -> None:
+        """Muat model Live2D (.model3.json) dari URL lokal."""
+        if not model_url:
+            return
+        url_js = json.dumps(str(model_url), ensure_ascii=False)
+        self._eval_js(f"window.loadAvatarModel && window.loadAvatarModel({url_js});")

@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hana — 2D VTuber AI Assistant</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent !important;
+      font-family: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+    }
+
+    #app {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      background: transparent;
+    }
+
+    /* Area karakter (juga berfungsi sebagai area drag desktop pet) */
+    #avatar-stage {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      cursor: grab;
+      overflow: hidden;
+    }
+
+    #avatar-stage:active {
+      cursor: grabbing;
+    }
+
+    #live2d-canvas,
+    #fallback-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    #live2d-canvas {
+      display: none;
+      z-index: 2;
+    }
+
+    #fallback-canvas {
+      z-index: 1;
+    }
+
+    /* Floating Mini-HUD di bagian bawah */
+    #mini-hud {
+      position: relative;
+      z-index: 10;
+      margin: 0 10px 10px 10px;
+      padding: 8px 11px 10px 11px;
+      border-radius: 14px;
+      background: rgba(18, 20, 32, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      color: #f4f6fb;
+    }
+
+    /* Bar atas HUD: drag handle + status + emosi + tombol tutup */
+    .hud-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+
+    .hud-drag-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      min-width: 0;
+      cursor: grab;
+      padding: 2px 0;
+    }
+
+    .hud-drag-strip:active {
+      cursor: grabbing;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #4ade80;
+      box-shadow: 0 0 8px rgba(74, 222, 128, 0.8);
+      flex-shrink: 0;
+      transition: background 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .status-dot.listening {
+      background: #38bdf8;
+      box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
+    }
+
+    .status-dot.thinking {
+      background: #fbbf24;
+      box-shadow: 0 0 8px rgba(251, 191, 36, 0.9);
+    }
+
+    .status-dot.speaking {
+      background: #f472b6;
+      box-shadow: 0 0 8px rgba(244, 114, 182, 0.9);
+    }
+
+    .status-dot.muted {
+      background: #f87171;
+      box-shadow: 0 0 6px rgba(248, 113, 113, 0.7);
+    }
+
+    #status-text {
+      font-size: 11px;
+      font-weight: 600;
+      color: #cbd5e1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #emotion-badge {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(244, 114, 182, 0.2);
+      border: 1px solid rgba(244, 114, 182, 0.4);
+      color: #fbcfe8;
+      flex-shrink: 0;
+    }
+
+    /* Kotak Subtitle */
+    .subtitle-box {
+      background: rgba(255, 255, 255, 0.05);
+      border-radius: 9px;
+      padding: 7px 9px;
+      margin-bottom: 8px;
+      min-height: 44px;
+      max-height: 68px;
+      overflow-y: auto;
+      font-size: 12.5px;
+      line-height: 1.38;
+      color: #e2e8f0;
+    }
+
+    .subtitle-box::-webkit-scrollbar {
+      width: 4px;
+    }
+
+    .subtitle-box::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.2);
+      border-radius: 4px;
+    }
+
+    #subtitle-speaker {
+      font-weight: 700;
+      color: #f472b6;
+      margin-right: 4px;
+    }
+
+    /* Tombol kontrol HUD */
+    .hud-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .hud-btn {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 6px 8px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #f8fafc;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .hud-btn:hover {
+      background: rgba(255, 255, 255, 0.16);
+      border-color: rgba(255, 255, 255, 0.28);
+    }
+
+    .hud-btn:active {
+      transform: scale(0.97);
+    }
+
+    .hud-btn.muted {
+      background: rgba(239, 68, 68, 0.25);
+      border-color: rgba(248, 113, 113, 0.55);
+      color: #fecaca;
+    }
+
+    .hud-btn.stop-btn:hover {
+      background: rgba(245, 158, 11, 0.24);
+      border-color: rgba(251, 191, 36, 0.55);
+    }
+
+    .hud-btn-close {
+      flex: 0 0 auto;
+      width: 22px;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: none;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #94a3b8;
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .hud-btn-close:hover {
+      background: rgba(239, 68, 68, 0.38);
+      color: #ffffff;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <!-- Area avatar dengan drag region untuk memindahkan posisi desktop pet -->
+    <div id="avatar-stage" class="pywebview-drag-region" title="Tahan & geser untuk memindahkan avatar">
+      <canvas id="live2d-canvas"></canvas>
+      <canvas id="fallback-canvas"></canvas>
+    </div>
+
+    <!-- Floating Mini-HUD -->
+    <div id="mini-hud">
+      <div class="hud-header">
+        <div class="hud-drag-strip pywebview-drag-region" title="Geser jendela">
+          <span id="status-dot" class="status-dot"></span>
+          <span id="status-text">Siap</span>
+        </div>
+        <span id="emotion-badge">netral</span>
+        <button id="btn-close" class="hud-btn-close" type="button" title="Tutup">×</button>
+      </div>
+
+      <div class="subtitle-box" id="subtitle-box">
+        <span id="subtitle-speaker">Hana:</span>
+        <span id="subtitle-text">Halo! Aku siap menemani kamu hari ini~</span>
+      </div>
+
+      <div class="hud-controls">
+        <button id="btn-mute" class="hud-btn" type="button">
+          <span id="mute-icon">🎙️</span>
+          <span id="mute-label">Mic Aktif</span>
+        </button>
+        <button id="btn-stop" class="hud-btn stop-btn" type="button">
+          <span>⏹️</span>
+          <span>Stop Suara</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Opsional: Live2D Web SDK (jika offline atau model kosong, otomatis pakai fallback Canvas) -->
+  <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.10/dist/browser/pixi.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display@0.4.0/dist/cubism4.min.js" defer></script>
+  <script src="avatar.js" defer></script>
+</body>
+</html>

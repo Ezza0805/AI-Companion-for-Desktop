@@ -1,0 +1,113 @@
+# ==============================================================================
+# .gitignore — 2D VTuber AI Assistant
+# ==============================================================================
+
+# --- Python & Virtual Environments ---
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyd
+
+# Distribution / Packaging
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# PyInstaller / Nuitka / Py2exe
+*.manifest
+*.spec
+
+# --- Binary & Executables (Jangan push binary besar!) ---
+# Biarkan folder bin/piper tetap terlacak via .gitkeep
+bin/piper/*
+!bin/piper/.gitkeep
+
+# Exclude generic binaries & shared libraries jika ada yang tercecer
+*.exe
+*.dll
+*.so
+*.dylib
+
+# --- Model AI & Bobot (Ukuran ratusan MB - GB) ---
+# Biarkan folder models/ tetap terlacak via .gitkeep
+models/piper/*
+!models/piper/.gitkeep
+
+models/rvc/*
+!models/rvc/.gitkeep
+
+# Model weights & ONNX
+*.onnx
+*.onnx.json
+*.pth
+*.pt
+*.bin
+*.safetensors
+*.index
+*.faiss
+
+# Whisper model cache lokal (ctranslate2/faster-whisper)
+models/whisper/
+*.bin
+
+# --- Asset Berat & Proprietary (Live2D Model / Web Assets) ---
+# Biarkan folder tetap terlacak via .gitkeep
+resources/avatar/*
+!resources/avatar/.gitkeep
+*.moc3
+*.model3.json
+*.cdi3.json
+*.physics3.json
+
+# Audio temporary / dump / recorded audio
+*.wav
+*.mp3
+*.ogg
+*.flac
+temp_audio/
+recordings/
+output/
+
+# --- Environment Secrets & Configs ---
+.env
+.env.local
+.env.*.local
+*.secret
+secrets.json
+
+# --- IDE / Editor Metadata ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Logs & Test Artifacts ---
+*.log
+logs/
+.pytest_cache/
+.coverage
+htmlcov/

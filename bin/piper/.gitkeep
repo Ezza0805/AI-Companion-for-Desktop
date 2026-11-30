@@ -1,0 +1,6 @@
+# Letakkan binary piper.exe dan DLL-nya di sini.
+# Download dari: https://github.com/rhasspy/piper/releases
+# File yang dibutuhkan:
+#   - piper.exe
+#   - espeak-ng-data/   (folder data bahasa)
+#   - *.dll             (DLL dependensi bawaan piper)

@@ -1,0 +1,46 @@
+# ==============================================================================
+# requirements.txt — 2D VTuber AI Assistant
+# Python 3.14 Compatible | Hybrid CPU + GPU
+# Gunakan: pip install -r requirements.txt
+# ==============================================================================
+
+# --- STT: Speech-to-Text (CPU) ---
+# SileroVAD: Voice Activity Detection
+silero-vad>=5.1.2
+
+# Faster-Whisper: STT engine (CTranslate2 backend, CPU int8)
+faster-whisper>=1.1.0
+
+# Audio input
+sounddevice>=0.4.7
+numpy>=2.0.0
+
+# --- LLM: Ollama HTTP Client ---
+# Ollama harus sudah berjalan sebagai service lokal
+# Download: https://ollama.com/
+httpx>=0.27.0           # async HTTP client untuk Ollama REST API
+pydantic>=2.7.0         # validasi JSON output terstruktur dari LLM
+
+# --- TTS: Voice Pipeline ---
+# piper.exe dijalankan via subprocess (tidak perlu pip install)
+# RVC v2 inference via ONNX Runtime GPU
+onnxruntime-gpu>=1.20.0
+
+# Audio processing untuk RVC (pitch shift, resample)
+soundfile>=0.12.1
+librosa>=0.10.2         # resampling & pitch analysis
+scipy>=1.13.0
+
+# --- UI: Avatar & Interface (pilih salah satu) ---
+# Opsi A: PyWebView + PixiJS Live2D (browser-based renderer)
+pywebview>=5.1
+
+# Opsi B: CustomTkinter (GUI tradisional, tanpa browser)
+customtkinter>=5.2.2
+Pillow>=10.4.0           # untuk rendering gambar di CTk
+
+# --- Utilities ---
+python-dotenv>=1.0.1    # manajemen environment variables (.env)
+loguru>=0.7.2            # logging yang lebih baik dari stdlib
+psutil>=6.0.0            # monitoring RAM/CPU
+GPUtil>=1.4.0            # monitoring GPU (NVIDIA)

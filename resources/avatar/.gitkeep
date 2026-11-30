@@ -1,0 +1,7 @@
+# Letakkan folder model Live2D karakter di sini.
+# Struktur yang diharapkan:
+#   KarakterKu/
+#   ├── KarakterKu.model3.json
+#   ├── KarakterKu.moc3
+#   ├── textures/
+#   └── motions/

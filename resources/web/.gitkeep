@@ -1,0 +1,6 @@
+# Letakkan file HTML/JS untuk renderer Live2D (PixiJS) di sini.
+# File yang akan dibuat pada tahap UI:
+#   - index.html         (halaman utama avatar)
+#   - live2d.min.js      (Live2D Cubism SDK for Web)
+#   - pixi.min.js        (PixiJS renderer)
+#   - app.js             (logika animasi & ekspresi)

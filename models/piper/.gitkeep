@@ -1,0 +1,5 @@
+# Letakkan model suara Piper (bahasa Indonesia) di sini.
+# File yang dibutuhkan:
+#   - id_ID-news_tts-medium.onnx
+#   - id_ID-news_tts-medium.onnx.json
+# Download dari: https://huggingface.co/rhasspy/piper-voices

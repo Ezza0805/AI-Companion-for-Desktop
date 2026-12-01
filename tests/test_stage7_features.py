@@ -372,16 +372,20 @@ def test_memory_llm_injection() -> None:
     brain.memory.add_or_update_memory("hobi", "coding")
 
     msgs = brain.build_messages("apa hobi saya?")
-    # system@0 tetap persona Jian + Modelfile tidak disentuh
-    assert_true(msgs[0]["role"] == "system", "system@0")
-    assert_true("Jian" in msgs[0]["content"], "persona Jian@0")
-    # memori sistem ringkas tepat sebelum deque sliding window
+    # memori sistem ringkas tetap di-inject meskipun USE_MODELFILE_SYSTEM=true
     mem_sys = [m for m in msgs if m["role"] == "system" and "memori" in m["content"].lower()]
     assert_true(len(mem_sys) >= 1, f"memory system msg {msgs}")
     assert_true(any("coding" in m["content"] or "Budi" in m["content"] for m in mem_sys), "memori konten")
-    # indeks memori < indeks history
     # current user last
     assert_true(msgs[-1]["role"] == "user", "user last")
+
+    # Mode custom system prompt: custom system di indeks 0, memori tepat setelahnya
+    brain.use_modelfile_system = False
+    brain.system_prompt = "Kamu adalah Jian."
+    msgs_custom = brain.build_messages("apa hobi saya?")
+    assert_true(msgs_custom[0]["role"] == "system" and "Jian" in msgs_custom[0]["content"], "persona Jian@0")
+    assert_true(any("memori" in m["content"].lower() for m in msgs_custom[1:-1]), "memory after custom system")
+    assert_true(msgs_custom[-1]["role"] == "user", "user last custom")
 
     # Modelfile TIDAK disentuh
     assert_true((PROJECT_ROOT / "Modelfile").is_file(), "Modelfile hilang")

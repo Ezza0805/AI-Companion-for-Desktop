@@ -261,6 +261,7 @@ class VTuberAssistant:
 
         # ---- Konfigurasi ----
         self.max_history_turns = self.brain.max_history_turns
+        self.stt_language = _env_str_os("STT_LANGUAGE", "id")
         # Voice barge-in opsional (.env)
         self.enable_voice_barge_in = _env_bool("ENABLE_VOICE_BARGE_IN", False) or _env_bool("BARGE_IN", False)
         self.barge_in_energy_threshold = _env_float("BARGE_IN_ENERGY_THRESHOLD", 0.02)
@@ -560,16 +561,13 @@ class VTuberAssistant:
         self.avatar.set_emotion("pikir")
         self.avatar.show_subtitle("Jian", "Bentar ya, aku lagi nyiapin suara dan telingaku dulu...")
 
-        # 1. Voice Pipeline (Piper + RVC ONNX)
+        # 1. Voice Pipeline (GPT-SoVITS / VOICEVOX / Piper + RVC ONNX)
         try:
             await asyncio.to_thread(self.voice.load)
-            self._piper_available = (
-                self.voice.piper_exe_path.is_file()
-                and self.voice.piper_model_path.is_file()
-            )
+            self._piper_available = self.voice.is_ready
             if not self._piper_available:
                 logger.warning(
-                    "piper.exe atau model Piper belum ditemukan; berjalan dalam mode subtitle saja."
+                    "Backend TTS belum siap atau aset Piper belum ditemukan; berjalan dalam mode subtitle saja."
                 )
         except Exception as e:
             logger.error(f"Gagal inisialisasi VoicePipeline: {e}")
@@ -631,9 +629,9 @@ class VTuberAssistant:
             """LLM streaming -> parser emosi -> pecah kalimat -> antrean."""
             try:
                 if images:
-                    stream = self.brain.chat_stream(user_text, language="id", images=images)
+                    stream = self.brain.chat_stream(user_text, language="ja", images=images)
                 else:
-                    stream = self.brain.chat_stream(user_text, language="id")
+                    stream = self.brain.chat_stream(user_text, language="ja")
                 async for seg in stream:
                     if self.interrupt_event.is_set() or self._app_stop_event.is_set():
                         break
@@ -742,7 +740,7 @@ class VTuberAssistant:
         if not self._piper_available:
             # Mode tanpa audio: jeda baca singkat agar ekspresi tetap terlihat
             if not self._warned_no_piper:
-                logger.info("Mode tanpa audio: aset Piper belum tersedia.")
+                logger.info("Mode tanpa audio: backend TTS belum siap.")
                 self._warned_no_piper = True
             read_sec = min(3.0, max(0.4, len(clean_text) * 0.045))
             self._speaking_flag.set()
@@ -820,10 +818,11 @@ class VTuberAssistant:
         def _on_speech_start() -> None:
             self.avatar.set_status("Merekam suara...")
 
+        stt_lang = _env_str_os("STT_LANGUAGE", "id")
         try:
             text = await asyncio.to_thread(
                 self.ear.listen,
-                "id",
+                stt_lang,
                 1,
                 self._listen_stop_event,   # stop_event
                 _on_speech_start,          # on_speech_start

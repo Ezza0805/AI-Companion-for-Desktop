@@ -147,6 +147,11 @@ def normalize_emotion(tag: str) -> str:
 
 _RE_BINTANG = re.compile(r"\*[^*]*\*")                 # *teks aksi*
 _RE_KURUNG_BUKA = re.compile(r"\([^)]*\)")             # (teks dalam kurung)
+_RE_KURUNG_JP = re.compile(r"（[^）]*）")              # （teks dalam kurung penuh Jepang）
+_RE_CHAR_NAME_PREFIX = re.compile(
+    r"^\s*(?:Jian|Jane(?:\s+Doe)?)\s*[:：]\s*",
+    re.IGNORECASE,
+)
 _RE_STRAY_TAG = re.compile(r"\[[^\]]*\]")              # tag [..] sisa yang tidak ter-parse
 _RE_MARKDOWN_H = re.compile(r"^#{1,6}\s+", re.M)       # ## Heading
 _RE_MARKDOWN_BULLET = re.compile(r"^\s*[-*+]\s+", re.M)
@@ -169,9 +174,10 @@ _RE_MULTI_SPACE = re.compile(r"\s{2,}")
 
 
 def sanitize_for_tts(text: str) -> str:
-    """Bersihkan kalimat dari narasi *...*, kurung (...), Markdown, emoji, dan tag sisa."""
+    """Bersihkan kalimat dari narasi *...*, (...), （...）, Markdown, emoji, dan tag sisa."""
     text = _RE_BINTANG.sub("", text)
     text = _RE_KURUNG_BUKA.sub("", text)
+    text = _RE_KURUNG_JP.sub("", text)
     text = _RE_STRAY_TAG.sub("", text)
     text = _RE_MARKDOWN_H.sub("", text)
     text = _RE_MARKDOWN_BULLET.sub("", text)
@@ -281,13 +287,8 @@ def parse_tagged_response(raw_content: str) -> VTuberResponse:
             raw_text="[netral] Hmm, kamu ngomong sesuatu tadi?",
         )
 
-    # Hapus prefiks nama karakter ("Jian:", "Jane:", "Jane Doe:") jika model menirunya
-    raw_clean_prefix = re.sub(
-        r"^\s*(?:Jian|Jane(?:\s+Doe)?)\s*:\s*",
-        "",
-        raw,
-        flags=re.IGNORECASE,
-    )
+    # Hapus prefiks nama karakter ("Jian:", "Jane:", "Jane Doe:" dengan ':' atau '：') jika model menirunya
+    raw_clean_prefix = _RE_CHAR_NAME_PREFIX.sub("", raw)
 
     segments: list[SpeechSegment] = []
     matches = list(_RE_TAG_SEGMENT.finditer(raw_clean_prefix))
@@ -439,6 +440,7 @@ class StreamingSegmentParser:
         self._buf: str = ""
         self._parts: list[str] = []
         self._emitted: list[SpeechSegment] = []
+        self._prefix_checked: bool = False
 
     def feed(self, token: str) -> list[SpeechSegment]:
         """Suap satu potongan token; kembalikan kalimat-kalimat yang baru selesai."""
@@ -472,8 +474,11 @@ class StreamingSegmentParser:
         self._parts = []
         if not text:
             return
+        if not self._prefix_checked:
+            text = _RE_CHAR_NAME_PREFIX.sub("", text).strip()
         cleaned = sanitize_for_tts(strip_emotion_tags(text))
         if cleaned and any(ch.isalnum() for ch in cleaned):
+            self._prefix_checked = True
             self._emitted.append(SpeechSegment(emosi=self.emotion, teks=cleaned))
 
     def _scan(self, final: bool) -> None:
@@ -527,8 +532,8 @@ class CharacterBrain:
         self.model: str = _env_str("OLLAMA_MODEL", "jane-doe-jp")
         self.timeout: float = _env_float("LLM_TIMEOUT", 30.0)
 
-        # System prompt opsional via .env; kosong secara default agar Modelfile aktif
-        self.use_modelfile_system: bool = _env_bool("USE_MODELFILE_SYSTEM", False)
+        # System prompt opsional via .env; default USE_MODELFILE_SYSTEM=true agar Modelfile aktif
+        self.use_modelfile_system: bool = _env_bool("USE_MODELFILE_SYSTEM", True)
         self.system_prompt: str = _env_str("JIAN_SYSTEM_PROMPT", JIAN_SYSTEM_PROMPT)
 
         # --- Tahap 7: Memori jangka panjang lintas sesi (SQLite) ---

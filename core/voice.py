@@ -1,36 +1,35 @@
 """
 core/voice.py — AnimeVoicePipeline: Pipeline Suara In-Memory
 =============================================================
-Two-stage pipeline 100% di RAM (tanpa menulis file .wav ke disk):
-  Stage 1 (CPU): Binary C++ piper.exe via subprocess (stdin UTF-8 -> stdout raw PCM)
-  Stage 2 (GPU): RVC v2 ONNX via onnxruntime-gpu (CUDAExecutionProvider -> CPU fallback)
+Pipeline TTS 100% di RAM (tanpa menulis file .wav ke disk):
+  - Backend GPT-SoVITS (`TTS_ENGINE=gpt-sovits`, default): HTTP POST ke API lokal
+    -> WAV in-memory (tanpa RVC).
+  - Backend VOICEVOX (`TTS_ENGINE=voicevox`): HTTP POST /audio_query + /synthesis
+    -> WAV in-memory -> opsional RVC v2 ONNX GPU.
+  - Backend Piper (`TTS_ENGINE=piper`): Binary C++ piper.exe subprocess
+    -> raw PCM -> opsional RVC v2 ONNX GPU.
 
 Fitur utama:
-  - Membaca sample_rate otomatis dari konfigurasi .onnx.json milik model Piper.
-  - Graceful fallback ke suara Piper (di-resample bersih) jika USE_RVC=false atau
-    model RVC/HuBERT/RMVPE belum tersedia.
+  - Mendukung GPT-SoVITS (Jane Doe JP), VOICEVOX, dan Piper (legacy ID).
+  - Graceful fallback ke suara base TTS jika USE_RVC=false atau model RVC belum ada.
   - Playback streaming per blok melalui sounddevice dengan pembacaan amplitudo RMS
     secara real-time untuk lip-sync avatar (Tahap 5).
   - Kontrol interupsi instan melalui stop() & properti is_speaking.
-
-Gunakan:
-    from core.voice import AnimeVoicePipeline
-    voice = AnimeVoicePipeline()
-    voice.load()
-    voice.speak("Halo! Aku Hana, senang ketemu kamu!")
-
-Dependensi (install di .venv):
-    pip install onnxruntime-gpu numpy scipy sounddevice soundfile python-dotenv loguru
 """
 
 from __future__ import annotations
 
+import io
 import json
 import math
 import os
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -100,6 +99,51 @@ class SynthesisMetrics:
     audio_duration_sec: float = 0.0
     used_rvc: bool = False
     rvc_provider: str = "N/A"
+    tts_ms: float = 0.0
+    tts_engine: str = ""
+
+
+def _decode_wav_bytes(wav_bytes: bytes) -> tuple[np.ndarray, int]:
+    """Decode bytes WAV di memori dengan `wave` + `io.BytesIO` menjadi float32 mono & sample_rate."""
+    if not wav_bytes:
+        raise RuntimeError("Respons WAV kosong dari server TTS.")
+
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        n_channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        sample_rate = wf.getframerate()
+        n_frames = wf.getnframes()
+        raw_frames = wf.readframes(n_frames)
+
+    if not raw_frames:
+        raise RuntimeError("Data audio WAV kosong.")
+
+    if sampwidth == 1:
+        audio = (np.frombuffer(raw_frames, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    elif sampwidth == 2:
+        usable = len(raw_frames) - (len(raw_frames) % 2)
+        audio = np.frombuffer(raw_frames[:usable], dtype=np.int16).astype(np.float32) / 32768.0
+    elif sampwidth == 3:
+        usable = len(raw_frames) - (len(raw_frames) % 3)
+        raw_u8 = np.frombuffer(raw_frames[:usable], dtype=np.uint8).reshape(-1, 3)
+        pcm_i32 = (
+            raw_u8[:, 0].astype(np.int32)
+            | (raw_u8[:, 1].astype(np.int32) << 8)
+            | (raw_u8[:, 2].astype(np.int32) << 16)
+        )
+        pcm_i32 = np.where(pcm_i32 & 0x800000, pcm_i32 - 0x1000000, pcm_i32)
+        audio = pcm_i32.astype(np.float32) / 8388608.0
+    elif sampwidth == 4:
+        usable = len(raw_frames) - (len(raw_frames) % 4)
+        audio = np.frombuffer(raw_frames[:usable], dtype=np.int32).astype(np.float32) / 2147483648.0
+    else:
+        raise ValueError(f"Lebar sampel WAV tidak didukung: {sampwidth} byte")
+
+    if n_channels > 1:
+        usable_samples = len(audio) - (len(audio) % n_channels)
+        audio = audio[:usable_samples].reshape(-1, n_channels).mean(axis=1)
+
+    return np.ascontiguousarray(audio, dtype=np.float32).reshape(-1), int(sample_rate)
 
 
 def resample_audio(audio: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
@@ -212,14 +256,33 @@ def _decode_rmvpe_salience(salience: np.ndarray, thred: float = 0.03) -> np.ndar
 
 class AnimeVoicePipeline:
     """
-    Pipeline TTS In-Memory: Piper C++ (CPU) -> RVC v2 ONNX (GPU CUDA).
+    Pipeline TTS In-Memory: GPT-SoVITS / VOICEVOX / Piper -> opsional RVC v2 ONNX (GPU CUDA).
 
     Semua pemrosesan audio dilakukan di RAM tanpa menyentuh file sementara di disk.
-    Mendukung fallback otomatis ke output suara Piper jika USE_RVC=false atau
-    file model RVC/HuBERT/RMVPE belum tersedia.
+    Jika `TTS_ENGINE=gpt-sovits`, tahap RVC dilewati otomatis.
     """
 
     def __init__(self) -> None:
+        # Pilihan backend TTS ("gpt-sovits", "voicevox", "piper")
+        self.tts_engine: str = self._normalize_engine(_env_str("TTS_ENGINE", "gpt-sovits"))
+        self.tts_timeout: float = _env_float("TTS_TIMEOUT", 30.0)
+
+        # Konfigurasi GPT-SoVITS (HTTP API lokal -> WAV in-memory)
+        self.gpt_sovits_url: str = _env_str("GPT_SOVITS_URL", "http://127.0.0.1:9880").rstrip("/")
+        self.gpt_sovits_ref_audio: Path = _resolve_path(
+            _env_str("GPT_SOVITS_REF_AUDIO", "models/gpt_sovits/jane_doe_ref.wav")
+        )
+        self.gpt_sovits_ref_text: str = _env_str("GPT_SOVITS_REF_TEXT", "")
+        self.gpt_sovits_ref_lang: str = _env_str("GPT_SOVITS_REF_LANG", "ja")
+        self.gpt_sovits_text_lang: str = _env_str("GPT_SOVITS_TEXT_LANG", "ja")
+        self.gpt_sovits_speed: float = _env_float("GPT_SOVITS_SPEED", 0.95)
+
+        # Konfigurasi VOICEVOX (HTTP API lokal -> WAV in-memory -> opsional RVC)
+        self.voicevox_url: str = _env_str("VOICEVOX_URL", "http://127.0.0.1:50021").rstrip("/")
+        self.voicevox_speaker: int = _env_int("VOICEVOX_SPEAKER", 3)
+        self.voicevox_speed: float = _env_float("VOICEVOX_SPEED", 1.0)
+        self.voicevox_intonation: float = _env_float("VOICEVOX_INTONATION", 1.0)
+
         # Konfigurasi Piper
         self.piper_exe_path: Path = _resolve_path(_env_str("PIPER_EXE_PATH", "bin/piper/piper.exe"))
         self.piper_model_path: Path = _resolve_path(
@@ -233,7 +296,8 @@ class AnimeVoicePipeline:
         self.rvc_model_path: Path = _resolve_path(_env_str("RVC_MODEL_PATH", "models/rvc/karakter.onnx"))
         self.rvc_hubert_path: Path = _resolve_path(_env_str("RVC_HUBERT_PATH", "models/rvc/hubert_base.onnx"))
         self.rvc_rmvpe_path: Path = _resolve_path(_env_str("RVC_RMVPE_PATH", "models/rvc/rmvpe.onnx"))
-        self.pitch_shift: float = _env_float("RVC_PITCH_SHIFT", 12.0)
+        default_pitch = 12.0 if self.tts_engine == "piper" else 0.0
+        self.pitch_shift: float = _env_float("RVC_PITCH_SHIFT", default_pitch)
         self.rvc_sample_rate: int = _env_int("RVC_SAMPLE_RATE", 40000)
 
         # Konfigurasi output audio
@@ -259,10 +323,18 @@ class AnimeVoicePipeline:
         self._loaded: bool = False
 
         logger.debug(
-            f"AnimeVoicePipeline init: piper={self.piper_exe_path.name} "
-            f"sr={self.piper_sample_rate}Hz | use_rvc={self.use_rvc} "
-            f"pitch_shift={self.pitch_shift:+g}"
+            f"AnimeVoicePipeline init: engine={self.tts_engine} "
+            f"piper={self.piper_exe_path.name} sr={self.piper_sample_rate}Hz | "
+            f"use_rvc={self.use_rvc} pitch_shift={self.pitch_shift:+g}"
         )
+
+    @staticmethod
+    def _normalize_engine(raw: str) -> str:
+        val = str(raw or "gpt-sovits").strip().lower().replace("_", "-")
+        if val not in ("gpt-sovits", "voicevox", "piper"):
+            logger.warning(f"TTS_ENGINE '{raw}' tidak dikenal, fallback ke 'gpt-sovits'.")
+            return "gpt-sovits"
+        return val
 
     # ------------------------------------------------------------------
     # Config readers
@@ -299,6 +371,16 @@ class AnimeVoicePipeline:
     # ------------------------------------------------------------------
 
     @property
+    def is_ready(self) -> bool:
+        """True jika backend TTS aktif siap dipakai (HTTP engine atau aset Piper lengkap)."""
+        engine = str(self.tts_engine or "gpt-sovits").strip().lower().replace("_", "-")
+        if engine in ("gpt-sovits", "voicevox"):
+            return True
+        if engine == "piper":
+            return self.piper_exe_path.is_file() and self.piper_model_path.is_file()
+        return False
+
+    @property
     def is_speaking(self) -> bool:
         """True saat karakter sedang memutar suara."""
         return self._is_speaking
@@ -331,26 +413,48 @@ class AnimeVoicePipeline:
 
     def load(self) -> None:
         """
-        Verifikasi binary Piper dan muat sesi ONNX (RVC, HuBERT, RMVPE) jika USE_RVC=true.
-        Jika model RVC tidak tersedia atau USE_RVC=false, siapkan mode fallback ke Piper.
+        Siapkan backend TTS aktif (`gpt-sovits`, `voicevox`, atau `piper`) dan muat
+        sesi ONNX (RVC, HuBERT, RMVPE) jika `USE_RVC=true` dan engine bukan `gpt-sovits`.
         """
         if self._loaded:
             logger.warning("AnimeVoicePipeline sudah dimuat, skip load().")
             return
 
-        # Re-read sample rate (jika file .onnx.json baru ditempatkan)
-        self.piper_sample_rate = self._read_piper_sample_rate()
-
-        if not self.piper_exe_path.is_file():
-            logger.warning(f"piper.exe tidak ditemukan di {self.piper_exe_path}")
-        if not self.piper_model_path.is_file():
-            logger.warning(f"Model Piper tidak ditemukan di {self.piper_model_path}")
-
+        engine = self._normalize_engine(self.tts_engine)
         self._rvc_ready = False
-        self._active_provider = "Piper-Only (RVC disabled)"
+
+        if engine == "gpt-sovits":
+            logger.info(
+                f"TTS Engine aktif: GPT-SoVITS ({self.gpt_sovits_url}/tts) | "
+                f"ref_audio={self.gpt_sovits_ref_audio}"
+            )
+            if not self.gpt_sovits_ref_audio.is_file():
+                logger.warning(
+                    f"File referensi audio GPT-SoVITS belum ditemukan di {self.gpt_sovits_ref_audio}"
+                )
+            self._active_provider = "GPT-SoVITS (Direct)"
+            self._loaded = True
+            return
+
+        if engine == "piper":
+            # Re-read sample rate (jika file .onnx.json baru ditempatkan)
+            self.piper_sample_rate = self._read_piper_sample_rate()
+            if not self.piper_exe_path.is_file():
+                logger.warning(f"piper.exe tidak ditemukan di {self.piper_exe_path}")
+            if not self.piper_model_path.is_file():
+                logger.warning(f"Model Piper tidak ditemukan di {self.piper_model_path}")
+            base_label = "Piper-Only"
+        else:
+            logger.info(
+                f"TTS Engine aktif: VOICEVOX ({self.voicevox_url}) | "
+                f"speaker={self.voicevox_speaker}"
+            )
+            base_label = "VOICEVOX-Only"
+
+        self._active_provider = f"{base_label} (RVC disabled)"
 
         if not self.use_rvc:
-            logger.info("USE_RVC=false — menggunakan output Piper TTS langsung.")
+            logger.info(f"USE_RVC=false — menggunakan output {base_label} langsung.")
             self._loaded = True
             return
 
@@ -362,9 +466,9 @@ class AnimeVoicePipeline:
             missing_names = ", ".join(p.name for p in missing)
             logger.warning(
                 f"File model RVC belum lengkap ({missing_names}). "
-                "Graceful fallback ke suara Piper asli."
+                f"Graceful fallback ke suara {base_label} asli."
             )
-            self._active_provider = "Fallback (Piper-Only)"
+            self._active_provider = f"Fallback ({base_label})"
             self._loaded = True
             return
 
@@ -406,18 +510,94 @@ class AnimeVoicePipeline:
                     f"({elapsed_ms:.0f} ms)"
                 )
         except Exception as e:
-            logger.error(f"Gagal memuat model RVC ONNX: {e}. Fallback ke suara Piper asli.")
+            logger.error(f"Gagal memuat model RVC ONNX: {e}. Fallback ke suara {base_label} asli.")
             self._rvc_session = None
             self._hubert_session = None
             self._rmvpe_session = None
             self._rvc_ready = False
-            self._active_provider = "Fallback (Piper-Only)"
+            self._active_provider = f"Fallback ({base_label})"
 
         self._loaded = True
 
     # ------------------------------------------------------------------
-    # Stage 1: Piper C++ Subprocess (In-Memory)
+    # Stage 1: Base TTS Engines (GPT-SoVITS / VOICEVOX / Piper)
     # ------------------------------------------------------------------
+
+    def _http_post_bytes(
+        self,
+        url: str,
+        body: Optional[bytes] = None,
+        content_type: Optional[str] = None,
+    ) -> bytes:
+        """Kirim HTTP POST dengan urllib.request dan kembalikan response bytes."""
+        headers: dict[str, str] = {}
+        if content_type:
+            headers["Content-Type"] = content_type
+        req = urllib.request.Request(
+            url,
+            data=body if body is not None else b"",
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.tts_timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                pass
+            raise RuntimeError(f"TTS HTTP {e.code} dari {url}: {detail or e.reason}") from e
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"Gagal terhubung ke server TTS ({url}): {e.reason}") from e
+
+    def _synthesize_gpt_sovits(self, text: str) -> tuple[np.ndarray, int]:
+        """
+        Sintesis ucapan via HTTP POST UTF-8 ke `{GPT_SOVITS_URL}/tts` (in-memory WAV).
+        """
+        ref_audio = _resolve_path(self.gpt_sovits_ref_audio)
+        payload = {
+            "text": text.strip(),
+            "text_lang": self.gpt_sovits_text_lang,
+            "ref_audio_path": str(ref_audio),
+            "prompt_text": self.gpt_sovits_ref_text,
+            "prompt_lang": self.gpt_sovits_ref_lang,
+            "text_split_method": "cut0",
+            "speed_factor": float(self.gpt_sovits_speed),
+            "media_type": "wav",
+            "streaming_mode": False,
+        }
+        url = f"{self.gpt_sovits_url.rstrip('/')}/tts"
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        wav_bytes = self._http_post_bytes(
+            url,
+            body=body,
+            content_type="application/json; charset=utf-8",
+        )
+        return _decode_wav_bytes(wav_bytes)
+
+    def _synthesize_voicevox(self, text: str) -> tuple[np.ndarray, int]:
+        """
+        Sintesis ucapan via VOICEVOX API lokal (`/audio_query` -> `/synthesis`, in-memory WAV).
+        """
+        base_url = self.voicevox_url.rstrip("/")
+        speaker = int(self.voicevox_speaker)
+
+        query_qs = urllib.parse.urlencode({"text": text.strip(), "speaker": speaker})
+        query_bytes = self._http_post_bytes(f"{base_url}/audio_query?{query_qs}", body=b"")
+        audio_query = json.loads(query_bytes.decode("utf-8"))
+        audio_query["speedScale"] = float(self.voicevox_speed)
+        audio_query["intonationScale"] = float(self.voicevox_intonation)
+
+        synth_qs = urllib.parse.urlencode({"speaker": speaker})
+        synth_body = json.dumps(audio_query, ensure_ascii=False).encode("utf-8")
+        wav_bytes = self._http_post_bytes(
+            f"{base_url}/synthesis?{synth_qs}",
+            body=synth_body,
+            content_type="application/json; charset=utf-8",
+        )
+        return _decode_wav_bytes(wav_bytes)
 
     def _synthesize_piper(self, text: str) -> tuple[np.ndarray, int]:
         """
@@ -623,39 +803,60 @@ class AnimeVoicePipeline:
 
     def synthesize(self, text: str) -> tuple[np.ndarray, int, SynthesisMetrics]:
         """
-        Jalankan Piper -> RVC (jika aktif) dan kembalikan (audio_float32, sample_rate, metrics).
-        Berguna untuk pengujian latensi terpisah atau pre-buffering.
+        Jalankan engine TTS aktif (`gpt-sovits`, `voicevox`, atau `piper`) -> RVC (jika aktif,
+        dilewati otomatis untuk `gpt-sovits`) dan kembalikan (audio_float32, sample_rate, metrics).
         """
         if not self._loaded:
             self.load()
 
+        engine = self._normalize_engine(self.tts_engine)
+        empty_sr = self.piper_sample_rate if engine == "piper" else 32000
+
         if not text or not text.strip():
-            return np.zeros(0, dtype=np.float32), self.piper_sample_rate, SynthesisMetrics()
+            return np.zeros(0, dtype=np.float32), empty_sr, SynthesisMetrics(
+                sample_rate=empty_sr,
+                tts_engine=engine,
+            )
 
         t_start = time.perf_counter()
 
-        # Stage 1: Piper CPU
-        t_piper0 = time.perf_counter()
-        piper_audio, piper_sr = self._synthesize_piper(text)
-        piper_ms = (time.perf_counter() - t_piper0) * 1000.0
+        # Stage 1: Base TTS
+        t_tts0 = time.perf_counter()
+        if engine == "gpt-sovits":
+            base_audio, base_sr = self._synthesize_gpt_sovits(text)
+        elif engine == "voicevox":
+            base_audio, base_sr = self._synthesize_voicevox(text)
+        else:
+            base_audio, base_sr = self._synthesize_piper(text)
+        tts_ms = (time.perf_counter() - t_tts0) * 1000.0
 
-        # Stage 2: RVC ONNX GPU (atau graceful fallback)
-        t_rvc0 = time.perf_counter()
-        used_rvc = self.use_rvc and self._rvc_ready
-        final_audio, final_sr = self._convert_rvc_onnx(piper_audio, piper_sr)
-        rvc_ms = (time.perf_counter() - t_rvc0) * 1000.0 if used_rvc else 0.0
+        # Stage 2: RVC ONNX GPU (dilewati otomatis jika tts_engine == "gpt-sovits")
+        if engine == "gpt-sovits":
+            used_rvc = False
+            final_audio = base_audio.astype(np.float32, copy=False)
+            final_sr = base_sr
+            rvc_ms = 0.0
+            provider = "GPT-SoVITS (Direct)"
+        else:
+            t_rvc0 = time.perf_counter()
+            used_rvc = self.use_rvc and self._rvc_ready
+            final_audio, final_sr = self._convert_rvc_onnx(base_audio, base_sr)
+            rvc_ms = (time.perf_counter() - t_rvc0) * 1000.0 if used_rvc else 0.0
+            provider = self._active_provider
 
         total_ms = (time.perf_counter() - t_start) * 1000.0
         duration_sec = len(final_audio) / float(final_sr) if final_sr > 0 else 0.0
 
         metrics = SynthesisMetrics(
-            piper_ms=piper_ms,
+            piper_ms=tts_ms,
+            tts_ms=tts_ms,
+            tts_engine=engine,
             rvc_ms=rvc_ms,
             total_ms=total_ms,
             sample_rate=final_sr,
             audio_duration_sec=duration_sec,
             used_rvc=used_rvc,
-            rvc_provider=self._active_provider,
+            rvc_provider=provider,
         )
         return final_audio, final_sr, metrics
 
@@ -736,8 +937,9 @@ class AnimeVoicePipeline:
         if audio.size == 0:
             return metrics
 
+        engine_label = metrics.tts_engine or self.tts_engine
         logger.info(
-            f"TTS siap: Piper={metrics.piper_ms:.0f}ms | "
+            f"TTS siap: {engine_label}={metrics.piper_ms:.0f}ms | "
             f"RVC={metrics.rvc_ms:.0f}ms ({metrics.rvc_provider}) | "
             f"Total={metrics.total_ms:.0f}ms | Durasi={metrics.audio_duration_sec:.2f}s"
         )
@@ -776,7 +978,8 @@ class AnimeVoicePipeline:
 
     def __repr__(self) -> str:
         return (
-            f"AnimeVoicePipeline(use_rvc={self.use_rvc}, "
+            f"AnimeVoicePipeline(engine={self.tts_engine!r}, "
+            f"use_rvc={self.use_rvc}, "
             f"rvc_ready={self._rvc_ready}, "
             f"provider={self._active_provider!r})"
         )

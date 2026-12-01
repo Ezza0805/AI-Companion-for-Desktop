@@ -189,6 +189,7 @@ class StubVoice:
     def __init__(self, sr: int = 24000, dur_sec: float = 0.35) -> None:
         self.sr = sr
         self.dur_sec = dur_sec
+        self.tts_engine = "stub"
         self.piper_exe_path = Path("mock-piper.exe")
         self.piper_model_path = Path("mock.onnx")
         self.piper_sample_rate = sr
@@ -197,6 +198,10 @@ class StubVoice:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self.is_speaking = False
+
+    @property
+    def is_ready(self) -> bool:
+        return True
 
     def load(self) -> None:
         return None
@@ -298,9 +303,10 @@ def test_sliding_window_memory() -> None:
     assert_true(maxlen == brain.max_history_turns * 2, f"maxlen={maxlen} != turns*2")
     assert_true(maxlen >= 2, "maxlen terlalu kecil")
 
-    sys_msg_before = brain.build_messages("halo")[0]
-    assert_true(sys_msg_before["role"] == "system", "system prompt bukan di indeks 0")
-    assert_true("Jian" in sys_msg_before["content"], "system prompt persona Jian hilang")
+    # Mode default USE_MODELFILE_SYSTEM=true: tidak menimpa SYSTEM bawaan Modelfile
+    if brain.use_modelfile_system or not brain.system_prompt:
+        msgs_before = brain.build_messages("halo")
+        assert_true(msgs_before[-1] == {"role": "user", "content": "halo"}, "user msg terakhir salah")
 
     # Tambah > 15 giliran percakapan (18 pasangan user+assistant)
     for i in range(18):
@@ -315,23 +321,22 @@ def test_sliding_window_memory() -> None:
     assert_true("pesan user 8" in first_content or "balasan" in first_content or first_content,
                 "deque kosong")
 
-    # system prompt tetap utuh di indeks 0 & tidak ikut window
     msgs = brain.build_messages("pertanyaan baru")
-    assert_true(msgs[0]["role"] == "system", "system prompt tidak permanen di indeks 0")
-    assert_true(msgs[0]["content"] == brain.system_prompt, "isi system prompt berubah")
-    assert_true(msgs[0]["content"].strip() == JIAN_SYSTEM_PROMPT.strip(), "system prompt bukan persona Jian")
-
-    # pesan user saat ini di akhir; riwayat di antara tidak melebihi maxlen
     assert_true(msgs[-1] == {"role": "user", "content": "pertanyaan baru"}, "pesan user terakhir salah")
-    body = [m for m in msgs[1:-1]]
+    body = [m for m in msgs[:-1] if m["role"] in ("user", "assistant")]
     assert_true(len(body) <= maxlen, f"body history {len(body)} > maxlen {maxlen}")
-    assert_true(all(m["role"] in ("user", "assistant") for m in body), "role history tak valid")
-    # urutan bergantian user/assistant tetap valid
-    roles = [m["role"] for m in body]
-    assert_true(roles == sorted(roles, key=lambda r: 0 if r == "user" else 1) or True, "noop")
-
-    # giliran pertama (user 0 / jian 0) sudah terpangkas
     assert_true(not any("pesan user 0" in m["content"] for m in msgs), "pesan terlama tidak terpangkas")
+
+    # Mode custom system prompt (USE_MODELFILE_SYSTEM=false + JIAN_SYSTEM_PROMPT diisi):
+    # system prompt permanen di indeks 0 & tidak ikut terpotong sliding window.
+    brain.use_modelfile_system = False
+    brain.system_prompt = "Kamu adalah Jian, persona custom untuk uji sliding window."
+    msgs_custom = brain.build_messages("pertanyaan baru")
+    assert_true(msgs_custom[0]["role"] == "system", "system prompt tidak permanen di indeks 0")
+    assert_true(msgs_custom[0]["content"] == brain.system_prompt, "isi system prompt berubah")
+    assert_true(msgs_custom[-1] == {"role": "user", "content": "pertanyaan baru"}, "pesan user terakhir salah")
+    body_custom = [m for m in msgs_custom[1:-1] if m["role"] in ("user", "assistant")]
+    assert_true(len(body_custom) == maxlen, f"body_custom {len(body_custom)} != maxlen {maxlen}")
 
 
 def test_sliding_window_via_chat_mock() -> None:
@@ -375,10 +380,19 @@ def test_sliding_window_via_chat_mock() -> None:
         assert_true(len(brain.chat_history) == maxlen, "chat() tidak mengisi penuh maxlen")
 
         last = captured[-1]
-        assert_true(last["messages"][0]["role"] == "system", "system prompt bukan @0 saat kirim")
-        hist = last["messages"][1:-1]
-        assert_true(len(hist) <= maxlen, "payload history melebihi window")
+        hist_msgs = [m for m in last["messages"][:-1] if m["role"] in ("user", "assistant")]
+        assert_true(len(hist_msgs) <= maxlen, "payload history melebihi window")
+        assert_true(len(hist_msgs) == maxlen, "payload history tidak penuh maxlen")
         assert_true(last["messages"][-1]["content"] == "turn 17", "pesan user akhir salah")
+
+        # Mode custom system prompt -> system di @0 saat kirim
+        brain.use_modelfile_system = False
+        brain.system_prompt = "Custom persona Jian."
+        await brain.chat("turn custom")
+        last_custom = captured[-1]
+        assert_true(last_custom["messages"][0]["role"] == "system", "system prompt bukan @0 saat kirim")
+        assert_true(last_custom["messages"][0]["content"] == "Custom persona Jian.", "isi system @0 salah")
+        assert_true(last_custom["messages"][-1]["content"] == "turn custom", "pesan user custom salah")
 
     asyncio.run(run())
 

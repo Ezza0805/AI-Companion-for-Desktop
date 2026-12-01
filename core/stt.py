@@ -37,8 +37,10 @@ import numpy as np
 from dotenv import load_dotenv
 from loguru import logger
 
-# Cari .env di root proyek (dua level di atas core/)
-_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+# Cari .env di root proyek / folder `.exe` (path dinamis — core/paths.py)
+from core.paths import get_base_dir
+
+_ENV_PATH = get_base_dir() / ".env"
 load_dotenv(dotenv_path=_ENV_PATH, override=False)
 
 # ---------------------------------------------------------------------------

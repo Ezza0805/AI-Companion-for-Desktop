@@ -41,10 +41,13 @@ from dotenv import load_dotenv
 from loguru import logger
 from scipy import signal
 
+# Resolusi path dinamis (script & `.exe` frozen) — core/paths.py
+from core.paths import get_base_dir, resolve_path as _resolve_base_path
+
 # ---------------------------------------------------------------------------
 # Load .env
 # ---------------------------------------------------------------------------
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_PROJECT_ROOT = get_base_dir()
 _ENV_PATH = _PROJECT_ROOT / ".env"
 load_dotenv(dotenv_path=_ENV_PATH, override=False)
 
@@ -79,11 +82,8 @@ def _env_bool(key: str, default: bool) -> bool:
 
 
 def _resolve_path(raw_path: str) -> Path:
-    """Resolve path relatif terhadap root proyek menjadi Path absolut."""
-    p = Path(raw_path)
-    if p.is_absolute():
-        return p
-    return (_PROJECT_ROOT / p).resolve()
+    """Resolve path relatif terhadap base dir (root proyek / folder `.exe`) menjadi Path absolut."""
+    return _resolve_base_path(raw_path)
 
 
 # ---------------------------------------------------------------------------

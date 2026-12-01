@@ -1,6 +1,7 @@
-# core/__init__.py
-# Package: core
-# Berisi modul-modul utama pipeline AI:
-#   - stt.py   : Speech-to-Text (SileroVAD + Faster-Whisper CPU)
-#   - llm.py   : LLM via Ollama (gemma2:2b, JSON output)
-#   - voice.py : TTS pipeline (piper.exe subprocess -> RVC ONNX GPU)
+﻿# core/__init__.py
+# Package: core - modul inti pipeline AI Jian (Tahap 6: Orkestrasi Penuh)
+#   - paths.py  : get_base_dir() resolusi dinamis (script & exe frozen)
+#   - stt.py    : Speech-to-Text (SileroVAD + Faster-Whisper CPU) - LocalEar
+#   - llm.py    : LLM Ollama karakter Jian + sliding window + streaming + tag emosi - CharacterBrain
+#   - voice.py  : TTS pipeline (piper.exe subprocess -> RVC ONNX GPU) + playback/RMS lip-sync
+#   - avatar.py : AvatarController thread-safe Python-JS bridge (15 ekspresi kanonik)

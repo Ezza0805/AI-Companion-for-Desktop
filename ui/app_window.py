@@ -34,12 +34,13 @@ from dotenv import load_dotenv
 from loguru import logger
 
 from core.avatar import AvatarController
+from core.paths import get_base_dir, get_resource_dir
 
 # ---------------------------------------------------------------------------
-# Load .env
+# Load .env  (path dinamis: script & `.exe` frozen — core/paths.py)
 # ---------------------------------------------------------------------------
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
-_RESOURCES_DIR = _PROJECT_ROOT / "resources"
+_PROJECT_ROOT = get_base_dir()
+_RESOURCES_DIR = get_resource_dir()
 _ENV_PATH = _PROJECT_ROOT / ".env"
 load_dotenv(dotenv_path=_ENV_PATH, override=False)
 
@@ -148,11 +149,22 @@ class JsApi:
             except Exception as e:
                 logger.warning(f"on_toggle_mute callback error: {e}")
 
+        # Sinkronkan tampilan + status di AvatarController; pembacaan mic
+        # dihentikan oleh callback `toggle_mute` di layer orkestrator.
+        try:
+            self._avatar.set_muted_ui(self.is_muted)
+        except Exception as e:
+            logger.debug(f"set_muted_ui warning: {e}")
         self._avatar.set_status("Mic Muted" if self.is_muted else "Siap")
         return {"muted": self.is_muted}
 
     def stop_speaking(self) -> dict[str, Any]:
-        """Hentikan suara TTS yang sedang diputar dan tutup mulut avatar."""
+        """
+        Hentikan suara TTS yang sedang diputar (interupsi seketika).
+
+        Trigger `interrupt_event` di layer orkestrator (callback `on_stop_speaking`),
+        tutup mulut `setMouthOpen(0.0)`, kembalikan ekspresi `netral`, HUD `Siap`.
+        """
         logger.info("HUD tombol Stop Suara diklik.")
         self._avatar.set_mouth_open(0.0)
 
@@ -162,7 +174,9 @@ class JsApi:
             except Exception as e:
                 logger.warning(f"on_stop_speaking callback error: {e}")
 
-        self._avatar.set_status("Dihentikan")
+        self._avatar.set_mouth_open(0.0)
+        self._avatar.set_emotion("netral")
+        self._avatar.set_status("Siap")
         return {"stopped": True}
 
     def close_app(self) -> dict[str, Any]:
@@ -415,3 +429,12 @@ def create_avatar_window(
     )
     app.create(on_ready=on_ready)
     return app
+
+
+# ---------------------------------------------------------------------------
+# Alias kompatibel: nama `JsApiBridge` (jembatan API JS <-> Python)
+# ---------------------------------------------------------------------------
+
+# Requirement Tahap 6 menyebut "jembatan API (JsApiBridge)"; implementasi
+# konkretnya adalah `JsApi`. Alias ini menjaga kedua nama tetap bisa dipakai.
+JsApiBridge = JsApi

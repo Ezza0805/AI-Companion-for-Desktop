@@ -71,13 +71,20 @@ models/whisper/
 *.bin
 
 # --- Asset Berat & Proprietary (Live2D Model / Web Assets) ---
-# Biarkan folder tetap terlacak via .gitkeep
-resources/avatar/*
+# Abaikan isi folder model di avatar/ dan web/, tetap lacak .gitkeep & kode UI
+resources/avatar/model/
+resources/web/model/
 !resources/avatar/.gitkeep
+!resources/web/.gitkeep
+
 *.moc3
 *.model3.json
 *.cdi3.json
 *.physics3.json
+*.exp3.json
+*.motion3.json
+*.vtube.json
+*.bak
 
 # Audio temporary / dump / recorded audio
 *.wav

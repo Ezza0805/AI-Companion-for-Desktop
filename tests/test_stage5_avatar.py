@@ -209,6 +209,17 @@ class TestResults:
         print(SEP2)
         print()
 
+class JsApiBridge:
+    def __init__(self, controller):
+        self.controller = controller
+
+    def on_avatar_ready(self, info=""):
+        print(f"[UI] Model Live2D '简' aktif ({info})")
+        self.controller.mark_ready()
+
+    def on_avatar_error(self, error_msg):
+        print(f"[UI ERROR] Gagal memuat tekstur/model Live2D:\n{error_msg}")
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # STAGE 3 — HELPER: LIP-SYNC SINYAL SINUS

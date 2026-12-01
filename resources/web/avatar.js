@@ -1,15 +1,16 @@
 /**
  * resources/web/avatar.js
  * ============================================================================
- * Renderer Avatar 2D VTuber (Jian) + Python-JS Bridge
- * - Mode Utama   : PixiJS + pixi-live2d-display (jika model .model3.json ada)
- * - Mode Fallback: Avatar 2D animasi Canvas bawaan dengan 15 ekspresi Jian
- *                  (mata berkedip, pose tangan sapa/pikir, melet, nangis,
- *                   cinta, mimisan, suram, blush, dan lip-sync mulus 60 FPS)
+ * Renderer Avatar Live2D VTuber (Jian / 简) + Python-JS Bridge
+ * Menggunakan PixiJS + pixi-live2d-display (Cubism 4) tanpa mode fallback 2D.
  *
  * Fungsi global yang dipanggil oleh Python (core/avatar.py):
  *   - window.setEmotion(emotion)
  *   - window.setMouthOpen(value)        // 0.0 - 1.0
+ *   - window.setLipSync(value)          // 0.0 - 1.0
+ *   - window.setVBridgerParam(name, val)
+ *   - window.setVBridgerMouth(mouthX, tongueOut, cheekPuff)
+ *   - window.resetAvatar()
  *   - window.updateSubtitle(speaker, text)
  *   - window.setStatus(statusText)
  *   - window.setMutedState(muted)
@@ -78,8 +79,6 @@
   };
 
   // Pemetaan kunci kanonik -> kandidat nama ekspresi `.exp3.json` pada model 简.
-  // Live2D `model.expression(name)` membutuhkan `Name` yang cocok; kita coba
-  // beberapa kandidat (kunci kanonik, nama file Chinese, preset English).
   const EXPRESSION_NAME_CANDIDATES = {
     senang: ["senang", "星星眼", "happy"],
     malu: ["malu", "脸红", "blush"],
@@ -98,7 +97,34 @@
     netral: ["netral", "neutral"],
   };
 
-  // Parameter VBridger (Live2D Cubism) yang didukung.
+  // Preset parameter VBridger untuk kombinasi ekspresi model 简
+  const VBRIDGER_EMOTION_PRESETS = {
+    netral:   { mouthForm: 0.2,  mouthX: 0.0,  tongueOut: 0.0, cheekPuff: 0.0, switch21: 0.0 },
+    senang:   { mouthForm: 1.0,  mouthX: 0.0,  tongueOut: 0.0, cheekPuff: 0.0, switch21: 0.0 },
+    malu:     { mouthForm: 0.6,  mouthX: 0.0,  tongueOut: 0.0, cheekPuff: 0.0, switch21: 0.0 },
+    cinta:    { mouthForm: 0.9,  mouthX: 0.0,  tongueOut: 0.0, cheekPuff: 0.0, switch21: 0.0 },
+    sapa:     { mouthForm: 0.5,  mouthX: 0.0,  tongueOut: 0.0, cheekPuff: 0.0, switch21: 0.0 },
+    pikir:    { mouthForm: 0.1,  mouthX: 0.0,  tongueOut: 0.0, cheekPuff: 0.0, switch21: 0.0 },
+    sombong:  { mouthForm: 0.8,  mouthX: 0.85, tongueOut: 0.0, cheekPuff: 0.0, switch21: 0.0 },
+    melet:    { mouthForm: 0.8,  mouthX: 0.3,  tongueOut: 1.0, cheekPuff: 0.0, switch21: 0.0 },
+    cemberut: { mouthForm: -0.6, mouthX: 0.0,  tongueOut: 0.0, cheekPuff: 1.0, switch21: 0.0 },
+    kesal:    { mouthForm: -0.5, mouthX: -0.4, tongueOut: 0.0, cheekPuff: 0.0, switch21: 0.0 },
+    marah:    { mouthForm: -1.2, mouthX: 0.0,  tongueOut: 0.0, cheekPuff: 0.0, switch21: 0.0 },
+    suram:    { mouthForm: -0.8, mouthX: 0.0,  tongueOut: 0.0, cheekPuff: 0.0, switch21: 0.0 },
+    nangis:   { mouthForm: -1.5, mouthX: 0.0,  tongueOut: 0.0, cheekPuff: 0.0, switch21: 0.0 },
+    kaget:    { mouthForm: -0.6, mouthX: 0.0,  tongueOut: 0.0, cheekPuff: 0.0, switch21: 1.0 },
+    mimisan:  { mouthForm: 0.3,  mouthX: 0.0,  tongueOut: 0.0, cheekPuff: 0.0, switch21: 0.0 },
+  };
+
+  const liveParamState = {
+    mouthForm: 0.2,
+    mouthX: 0.0,
+    tongueOut: 0.0,
+    cheekPuff: 0.0,
+    switch21: 0.0,
+  };
+
+  // Parameter VBridger (Live2D Cubism) yang didukung
   const VBRIDGER_MOUTH_X = "ParamMouthX";
   const VBRIDGER_TONGUE_OUT = "ParamTongueOut";
   const VBRIDGER_CHEEK_PUFF = "ParamCheekPuff";
@@ -113,17 +139,10 @@
     useLive2D: false,
     live2dApp: null,
     live2dModel: null,
-    blinkProgress: 0.0,
-    isBlinking: false,
-    nextBlinkAt: performance.now() + 2600,
-    emotionPulse: 0.0,
   };
 
   // Elemen DOM
   const live2dCanvas = document.getElementById("live2d-canvas");
-  const fallbackCanvas = document.getElementById("fallback-canvas");
-  const ctx = fallbackCanvas.getContext("2d");
-
   const statusDotEl = document.getElementById("status-dot");
   const statusTextEl = document.getElementById("status-text");
   const emotionBadgeEl = document.getElementById("emotion-badge");
@@ -144,6 +163,12 @@
     const n = Number(val);
     if (!Number.isFinite(n)) return 0.0;
     return Math.max(0.0, Math.min(1.0, n));
+  }
+
+  function clampSigned(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return 0.0;
+    return Math.max(-1.0, Math.min(1.0, n));
   }
 
   function applyEmotionBadge(emotion) {
@@ -171,16 +196,28 @@
   // Live2D Loader (PixiJS + pixi-live2d-display)
   // --------------------------------------------------------------------------
 
-  function activateFallbackMode() {
-    state.useLive2D = false;
-    if (live2dCanvas) live2dCanvas.style.display = "none";
-    if (fallbackCanvas) fallbackCanvas.style.display = "block";
+  async function tryCreateLive2DModel(url) {
+    const safeUrl = encodeURI(url);
+    return await window.PIXI.live2d.Live2DModel.from(safeUrl, {
+      autoInteract: false,
+    });
   }
 
   async function loadAvatarModel(modelUrl) {
-    if (!modelUrl || typeof window.PIXI === "undefined" || !window.PIXI.live2d) {
-      activateFallbackMode();
+    if (typeof window.PIXI === "undefined" || !window.PIXI.live2d) {
+      console.error("[Live2D] PIXI.live2d tidak tersedia (cek koneksi CDN / live2dcubismcore).");
+      state.useLive2D = false;
       return false;
+    }
+
+    // Normalisasi URL agar mengarah ke folder ./model/ di root HTTP resources/web/
+    let resolvedUrl = String(modelUrl || "./model/jian.model3.json").trim();
+    if (
+      resolvedUrl.includes("avatar/model") ||
+      /^[a-zA-Z]:[\\/]/.test(resolvedUrl) ||
+      resolvedUrl.includes("简.model3.json")
+    ) {
+      resolvedUrl = "./model/jian.model3.json";
     }
 
     try {
@@ -206,26 +243,51 @@
         state.live2dModel = null;
       }
 
-      const model = await window.PIXI.live2d.Live2DModel.from(modelUrl, {
-        autoInteract: false,
-      });
+      let model = null;
+      try {
+        model = await tryCreateLive2DModel(resolvedUrl);
+      } catch (primaryErr) {
+        if (resolvedUrl !== "./model/简.model3.json") {
+          model = await tryCreateLive2DModel("./model/简.model3.json");
+        } else {
+          throw primaryErr;
+        }
+      }
 
-      const scale = Math.min(w / model.width, h / model.height) * 0.92;
+      const baseW = model.internalModel ? model.internalModel.width : model.width;
+      const baseH = model.internalModel ? model.internalModel.height : model.height;
+      const scale = Math.min(w / baseW, h / baseH) * 1.08;
       model.scale.set(scale);
       model.anchor.set(0.5, 0.5);
       model.x = w * 0.5;
-      model.y = h * 0.52;
+      model.y = h * 0.55;
+
+      // Injeksi parameter setiap frame sebelum physics/render agar tidak tertimpa idle motion
+      if (model.internalModel && typeof model.internalModel.on === "function") {
+        model.internalModel.on("beforeModelUpdate", () => {
+          const core = model.internalModel.coreModel;
+          if (!core) return;
+          core.setParameterValueById(VBRIDGER_MOUTH_OPEN_Y, state.smoothMouth);
+          core.setParameterValueById("ParamMouthForm", liveParamState.mouthForm);
+          core.setParameterValueById(VBRIDGER_MOUTH_X, liveParamState.mouthX);
+          core.setParameterValueById(VBRIDGER_TONGUE_OUT, liveParamState.tongueOut);
+          core.setParameterValueById(VBRIDGER_CHEEK_PUFF, liveParamState.cheekPuff);
+          core.setParameterValueById(VBRIDGER_SWITCH_21, liveParamState.switch21);
+        });
+      }
 
       state.live2dApp.stage.addChild(model);
       state.live2dModel = model;
       state.useLive2D = true;
 
-      live2dCanvas.style.display = "block";
-      fallbackCanvas.style.display = "none";
+      if (live2dCanvas) {
+        live2dCanvas.style.display = "block";
+      }
+      console.log("[Live2D] Model berhasil dimuat:", resolvedUrl);
       return true;
     } catch (err) {
-      console.warn("Live2D load gagal, kembali ke avatar fallback:", err);
-      activateFallbackMode();
+      console.error("[Live2D] Gagal memuat model:", err);
+      state.useLive2D = false;
       return false;
     }
   }
@@ -234,27 +296,6 @@
   // Global JS API (dipanggil dari Python)
   // --------------------------------------------------------------------------
 
-  window.setEmotion = async function (emotion) {
-    let normalized = String(emotion || "netral").trim().toLowerCase();
-    if (EMOTION_ALIASES[normalized]) {
-      normalized = EMOTION_ALIASES[normalized];
-    }
-    const nextEmotion = VALID_EMOTIONS.has(normalized) ? normalized : "netral";
-    if (state.emotion !== nextEmotion) {
-      state.emotion = nextEmotion;
-      state.emotionPulse = 1.0;
-    }
-    applyEmotionBadge(nextEmotion);
-
-    if (state.useLive2D && state.live2dModel) {
-      await applyLive2DExpression(state.live2dModel, nextEmotion);
-    }
-  };
-
-  // Terapkan ekspresi `.exp3.json` pada model Live2D `简`, mencoba beberapa
-  // kandidat nama. `model.expression()` mengembalikan Promise<boolean>; kita
-  // `await` dan lanjut ke kandidat berikutnya bila tidak cocok.
-  // Error dibungkam karena tidak semua model punya ekspresi itu.
   async function applyLive2DExpression(model, emotion) {
     if (!model || typeof model.expression !== "function") return false;
     const candidates = EXPRESSION_NAME_CANDIDATES[emotion] || [emotion];
@@ -266,6 +307,35 @@
     }
     return false;
   }
+
+  window.setEmotion = async function (emotion) {
+    let normalized = String(emotion || "netral").trim().toLowerCase();
+    if (EMOTION_ALIASES[normalized]) {
+      normalized = EMOTION_ALIASES[normalized];
+    }
+    const nextEmotion = VALID_EMOTIONS.has(normalized) ? normalized : "netral";
+    state.emotion = nextEmotion;
+    applyEmotionBadge(nextEmotion);
+
+    // Terapkan kombinasi parameter VBridger (untuk sombong, melet, cemberut, kaget)
+    const preset = VBRIDGER_EMOTION_PRESETS[nextEmotion] || VBRIDGER_EMOTION_PRESETS.netral;
+    liveParamState.mouthForm = preset.mouthForm;
+    liveParamState.mouthX = preset.mouthX;
+    liveParamState.tongueOut = preset.tongueOut;
+    liveParamState.cheekPuff = preset.cheekPuff;
+    liveParamState.switch21 = preset.switch21;
+
+    if (state.useLive2D && state.live2dModel) {
+      if (nextEmotion === "netral" || nextEmotion === "sombong" || nextEmotion === "kaget") {
+        const expMgr = state.live2dModel.internalModel?.motionManager?.expressionManager;
+        if (expMgr && typeof expMgr.resetExpression === "function") {
+          expMgr.resetExpression();
+        }
+      } else {
+        await applyLive2DExpression(state.live2dModel, nextEmotion);
+      }
+    }
+  };
 
   // --------------------------------------------------------------------------
   // Parameter VBridger (Live2D Cubism) — kontrol langsung dari Python
@@ -279,12 +349,20 @@
   }
 
   function setVBridgerParam(name, value) {
-    const core = getCoreModel();
-    if (!core || typeof core.setParameterValueById !== "function") return false;
+    const key = String(name);
     const num = Number(value);
     if (!Number.isFinite(num)) return false;
+
+    if (key === "ParamMouthForm") liveParamState.mouthForm = num;
+    else if (key === VBRIDGER_MOUTH_X) liveParamState.mouthX = num;
+    else if (key === VBRIDGER_TONGUE_OUT) liveParamState.tongueOut = num;
+    else if (key === VBRIDGER_CHEEK_PUFF) liveParamState.cheekPuff = num;
+    else if (key === VBRIDGER_SWITCH_21) liveParamState.switch21 = num;
+
+    const core = getCoreModel();
+    if (!core || typeof core.setParameterValueById !== "function") return false;
     try {
-      core.setParameterValueById(String(name), num);
+      core.setParameterValueById(key, num);
       return true;
     } catch (_) {
       return false;
@@ -292,9 +370,12 @@
   }
 
   function setVBridgerMouth(mouthX, tongueOut, cheekPuff) {
-    const mx = clamp01(mouthX);
+    const mx = clampSigned(mouthX);
     const ton = clamp01(tongueOut);
     const cp = clamp01(cheekPuff);
+    liveParamState.mouthX = mx;
+    liveParamState.tongueOut = ton;
+    liveParamState.cheekPuff = cp;
     const okX = setVBridgerParam(VBRIDGER_MOUTH_X, mx);
     const okT = setVBridgerParam(VBRIDGER_TONGUE_OUT, ton);
     const okC = setVBridgerParam(VBRIDGER_CHEEK_PUFF, cp);
@@ -304,13 +385,12 @@
   window.setVBridgerParam = setVBridgerParam;
   window.setVBridgerMouth = setVBridgerMouth;
 
-  // Alias lip-sync eksplisit (setara dengan setMouthOpen -> ParamMouthOpenY).
   window.setLipSync = function (value) {
-    window.setMouthOpen(clamp01(value));
-    setVBridgerParam(VBRIDGER_MOUTH_OPEN_Y, clamp01(value));
+    const v = clamp01(value);
+    window.setMouthOpen(v);
+    setVBridgerParam(VBRIDGER_MOUTH_OPEN_Y, v);
   };
 
-  // Reset penuh ke kondisi netral.
   window.resetAvatar = function () {
     window.setEmotion("netral");
     window.setMouthOpen(0.0);
@@ -362,633 +442,10 @@
   window.loadAvatarModel = loadAvatarModel;
 
   // --------------------------------------------------------------------------
-  // Fallback Avatar 2D Anime Canvas Renderer (60 FPS, 15 Ekspresi Jian)
+  // Animation Loop (60 FPS Lip-Sync Smoothing)
   // --------------------------------------------------------------------------
 
-  function resizeFallbackCanvas() {
-    const parent = fallbackCanvas.parentElement;
-    if (!parent) return;
-    const dpr = window.devicePixelRatio || 1;
-    const w = Math.max(200, parent.clientWidth);
-    const h = Math.max(200, parent.clientHeight);
-    if (fallbackCanvas.width !== Math.round(w * dpr) || fallbackCanvas.height !== Math.round(h * dpr)) {
-      fallbackCanvas.width = Math.round(w * dpr);
-      fallbackCanvas.height = Math.round(h * dpr);
-    }
-  }
-
-  function updateBlink(now) {
-    if (!state.isBlinking && now >= state.nextBlinkAt) {
-      state.isBlinking = true;
-      state.blinkStart = now;
-    }
-    if (state.isBlinking) {
-      const elapsed = now - state.blinkStart;
-      const dur = 160;
-      if (elapsed >= dur) {
-        state.isBlinking = false;
-        state.blinkProgress = 0.0;
-        state.nextBlinkAt = now + 2200 + Math.random() * 2400;
-      } else {
-        state.blinkProgress = Math.sin((elapsed / dur) * Math.PI);
-      }
-    }
-  }
-
-  function drawFallbackAvatar(now) {
-    resizeFallbackCanvas();
-
-    const dpr = window.devicePixelRatio || 1;
-    const w = fallbackCanvas.width / dpr;
-    const h = fallbackCanvas.height / dpr;
-
-    ctx.save();
-    ctx.scale(dpr, dpr);
-    ctx.clearRect(0, 0, w, h);
-
-    const t = now * 0.001;
-    const emo = state.emotion;
-    const breathY = Math.sin(t * 2.1) * 3.0;
-    const headTilt =
-      emo === "pikir"
-        ? -0.07
-        : emo === "sapa"
-        ? 0.05 + Math.sin(t * 3) * 0.02
-        : emo === "suram"
-        ? -0.03
-        : Math.sin(t * 1.15) * 0.025;
-    const hairSway = Math.sin(t * 2.3 + 0.6) * 4.5;
-
-    const cx = w * 0.5;
-    const baseY = h * 0.98 + breathY * 0.5;
-    const scale = Math.min(w / 320, h / 320) * 1.02;
-
-    ctx.translate(cx, baseY);
-    ctx.scale(scale, scale);
-
-    // --- Rambut Belakang ---
-    ctx.fillStyle = "#4b3869";
-    ctx.beginPath();
-    ctx.moveTo(-88, -195 + breathY);
-    ctx.quadraticCurveTo(-132 + hairSway, -95, -108 + hairSway, -4);
-    ctx.lineTo(108 + hairSway, -4);
-    ctx.quadraticCurveTo(132 + hairSway, -95, 88, -195 + breathY);
-    ctx.closePath();
-    ctx.fill();
-
-    // Twin-tails kiri & kanan
-    ctx.fillStyle = "#5c457f";
-    ctx.beginPath();
-    ctx.ellipse(-98 + hairSway * 1.1, -135 + breathY, 26, 78, 0.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.ellipse(98 + hairSway * 1.1, -135 + breathY, 26, 78, -0.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Ikat rambut pita pink
-    ctx.fillStyle = "#f472b6";
-    ctx.beginPath();
-    ctx.arc(-84, -192 + breathY, 10, 0, Math.PI * 2);
-    ctx.arc(84, -192 + breathY, 10, 0, Math.PI * 2);
-    ctx.fill();
-
-    // --- Bahu & Pakaian ---
-    ctx.fillStyle = "#f8fafc";
-    ctx.beginPath();
-    ctx.moveTo(-78, 0);
-    ctx.quadraticCurveTo(-72, -62 + breathY * 0.5, -26, -74 + breathY * 0.5);
-    ctx.lineTo(26, -74 + breathY * 0.5);
-    ctx.quadraticCurveTo(72, -62 + breathY * 0.5, 78, 0);
-    ctx.closePath();
-    ctx.fill();
-
-    // Kerah sailor navy + pita dada
-    ctx.fillStyle = "#334155";
-    ctx.beginPath();
-    ctx.moveTo(-48, -62 + breathY * 0.5);
-    ctx.lineTo(0, -24 + breathY * 0.5);
-    ctx.lineTo(48, -62 + breathY * 0.5);
-    ctx.lineTo(28, -74 + breathY * 0.5);
-    ctx.lineTo(-28, -74 + breathY * 0.5);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = "#f472b6";
-    ctx.beginPath();
-    ctx.moveTo(-16, -34 + breathY * 0.5);
-    ctx.lineTo(0, -26 + breathY * 0.5);
-    ctx.lineTo(16, -34 + breathY * 0.5);
-    ctx.lineTo(12, -16 + breathY * 0.5);
-    ctx.lineTo(0, -22 + breathY * 0.5);
-    ctx.lineTo(-12, -16 + breathY * 0.5);
-    ctx.closePath();
-    ctx.fill();
-
-    // Pose tangan kanan melambai untuk [sapa]
-    if (emo === "sapa") {
-      drawWavingHand(ctx, t, breathY);
-    }
-
-    // Leher
-    ctx.fillStyle = "#fde2d0";
-    ctx.fillRect(-16, -104 + breathY, 32, 34);
-    ctx.fillStyle = "rgba(217, 152, 128, 0.35)";
-    ctx.beginPath();
-    ctx.ellipse(0, -96 + breathY, 16, 8, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // --- Kepala ---
-    ctx.save();
-    ctx.translate(0, -164 + breathY);
-    ctx.rotate(headTilt);
-
-    // Telinga
-    ctx.fillStyle = "#fde2d0";
-    ctx.beginPath();
-    ctx.ellipse(-69, 8, 10, 16, -0.15, 0, Math.PI * 2);
-    ctx.ellipse(69, 8, 10, 16, 0.15, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Wajah (pipi menggembung saat cemberut)
-    const cheekPuff = emo === "cemberut" ? 6 : 0;
-    ctx.fillStyle = "#ffefe4";
-    ctx.strokeStyle = "#d4a595";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-66, -32);
-    ctx.quadraticCurveTo(-70 - cheekPuff, 36, -36 - cheekPuff * 0.5, 56);
-    ctx.quadraticCurveTo(0, 72, 36 + cheekPuff * 0.5, 56);
-    ctx.quadraticCurveTo(70 + cheekPuff, 36, 66, -32);
-    ctx.quadraticCurveTo(64, -84, 0, -84);
-    ctx.quadraticCurveTo(-64, -84, -66, -32);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Bayangan suram di dahi untuk [suram]
-    if (emo === "suram") {
-      const gloomGrad = ctx.createLinearGradient(0, -84, 0, 10);
-      gloomGrad.addColorStop(0, "rgba(30, 41, 59, 0.65)");
-      gloomGrad.addColorStop(1, "rgba(30, 41, 59, 0.0)");
-      ctx.fillStyle = gloomGrad;
-      ctx.beginPath();
-      ctx.ellipse(0, -40, 62, 44, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // --- Pipi Merona (Blush) ---
-    let blushAlpha = 0.28;
-    if (emo === "malu" || emo === "mimisan") blushAlpha = 0.82;
-    else if (emo === "cinta") blushAlpha = 0.72;
-    else if (emo === "senang" || emo === "sapa") blushAlpha = 0.48;
-    else if (emo === "cemberut") blushAlpha = 0.52;
-    else if (emo === "suram") blushAlpha = 0.08;
-
-    ctx.fillStyle = `rgba(244, 114, 142, ${blushAlpha})`;
-    ctx.beginPath();
-    ctx.ellipse(-38, 20, 15, 8, 0, 0, Math.PI * 2);
-    ctx.ellipse(38, 20, 15, 8, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    if (emo === "malu" || emo === "cinta" || emo === "mimisan") {
-      ctx.strokeStyle = "rgba(236, 72, 120, 0.85)";
-      ctx.lineWidth = 1.6;
-      for (const side of [-1, 1]) {
-        for (let i = -1; i <= 1; i++) {
-          const bx = side * 38 + i * 5;
-          ctx.beginPath();
-          ctx.moveTo(bx - 2, 23);
-          ctx.lineTo(bx + 2, 16);
-          ctx.stroke();
-        }
-      }
-    }
-
-    // --- Mata ---
-    const eyeOpenY = Math.max(0.08, 1.0 - state.blinkProgress);
-    drawAnimeEyes(ctx, emo, eyeOpenY, t);
-
-    // --- Alis ---
-    drawEyebrows(ctx, emo);
-
-    // --- Hidung & Efek Mimisan ---
-    ctx.fillStyle = "#d99d8b";
-    ctx.beginPath();
-    ctx.arc(0, 15, 1.8, 0, Math.PI * 2);
-    ctx.fill();
-
-    if (emo === "mimisan") {
-      ctx.fillStyle = "#ef4444";
-      ctx.beginPath();
-      ctx.moveTo(2, 16);
-      ctx.quadraticCurveTo(5, 25, 3, 30);
-      ctx.quadraticCurveTo(0, 31, 0, 24);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // --- Mulut (Lip-Sync + Emosi) ---
-    drawMouth(ctx, emo, state.smoothMouth);
-
-    // --- Poni & Rambut Samping ---
-    ctx.fillStyle = "#5c457f";
-    ctx.beginPath();
-    ctx.moveTo(-72, -16);
-    ctx.quadraticCurveTo(-76, -86, 0, -92);
-    ctx.quadraticCurveTo(76, -86, 72, -16);
-    ctx.quadraticCurveTo(64, -44, 46, -24);
-    ctx.quadraticCurveTo(36, -50, 20, -22);
-    ctx.quadraticCurveTo(4, -52, -8, -18);
-    ctx.quadraticCurveTo(-24, -50, -42, -24);
-    ctx.quadraticCurveTo(-60, -44, -72, -16);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.strokeStyle = "rgba(216, 180, 254, 0.45)";
-    ctx.lineWidth = 3;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.arc(0, -52, 42, Math.PI * 1.15, Math.PI * 1.85);
-    ctx.stroke();
-
-    // Helai rambut samping wajah
-    ctx.fillStyle = "#5c457f";
-    ctx.beginPath();
-    ctx.moveTo(-66, -34);
-    ctx.quadraticCurveTo(-76, 14, -58, 56);
-    ctx.quadraticCurveTo(-56, 16, -54, -22);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.moveTo(66, -34);
-    ctx.quadraticCurveTo(76, 14, 58, 56);
-    ctx.quadraticCurveTo(56, 16, 54, -22);
-    ctx.closePath();
-    ctx.fill();
-
-    // Ahoge
-    ctx.strokeStyle = "#5c457f";
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(0, -90);
-    ctx.quadraticCurveTo(14 + hairSway * 0.4, -118, 28 + hairSway * 0.6, -104);
-    ctx.stroke();
-
-    // Pose tangan kiri di dagu untuk [pikir]
-    if (emo === "pikir") {
-      drawThinkingHand(ctx);
-    }
-
-    // --- Aksesori Emosi Anime ---
-    drawEmotionAccents(ctx, emo, t);
-
-    ctx.restore(); // end head
-    ctx.restore(); // end dpr
-  }
-
-  function drawWavingHand(c, t, breathY) {
-    const waveAngle = Math.sin(t * 7.5) * 0.25;
-    c.save();
-    c.translate(-86, -86 + breathY);
-    c.rotate(waveAngle);
-    c.fillStyle = "#fde2d0";
-    c.strokeStyle = "#d4a595";
-    c.lineWidth = 1.6;
-    c.beginPath();
-    c.ellipse(0, 0, 13, 17, -0.2, 0, Math.PI * 2);
-    c.fill();
-    c.stroke();
-    c.restore();
-  }
-
-  function drawThinkingHand(c) {
-    c.save();
-    c.translate(22, 58);
-    c.fillStyle = "#fde2d0";
-    c.strokeStyle = "#d4a595";
-    c.lineWidth = 1.6;
-    c.beginPath();
-    c.ellipse(0, 0, 11, 13, 0.35, 0, Math.PI * 2);
-    c.fill();
-    c.stroke();
-    c.restore();
-  }
-
-  function drawAnimeEyes(c, emotion, openFactor, t) {
-    const eyePositions = [-29, 29];
-
-    if ((emotion === "senang" || emotion === "sapa") && openFactor > 0.3) {
-      c.strokeStyle = "#3b2d54";
-      c.lineWidth = 3.2;
-      c.lineCap = "round";
-      for (const ex of eyePositions) {
-        c.beginPath();
-        c.arc(ex, 4, 13, Math.PI * 1.12, Math.PI * 1.88);
-        c.stroke();
-      }
-      return;
-    }
-
-    if (emotion === "nangis") {
-      // Mata melengkung sedih (> <) + air mata anime
-      c.strokeStyle = "#3b2d54";
-      c.lineWidth = 3.0;
-      c.lineCap = "round";
-      c.beginPath();
-      c.moveTo(-39, -3);
-      c.lineTo(-21, 3);
-      c.lineTo(-39, 9);
-      c.moveTo(39, -3);
-      c.lineTo(21, 3);
-      c.lineTo(39, 9);
-      c.stroke();
-
-      // Aliran air mata
-      c.fillStyle = "rgba(96, 165, 250, 0.72)";
-      const dropShift = (t * 25) % 10;
-      for (const ex of eyePositions) {
-        c.beginPath();
-        c.roundRect(ex - 6, 10, 12, 22 + dropShift * 0.4, 5);
-        c.fill();
-      }
-      return;
-    }
-
-    for (let i = 0; i < eyePositions.length; i++) {
-      const ex = eyePositions[i];
-      c.save();
-      c.translate(ex, 0);
-
-      // Efek kedip nakal sebelah mata untuk [melet]
-      if (emotion === "melet" && i === 1) {
-        c.strokeStyle = "#3b2d54";
-        c.lineWidth = 3.2;
-        c.lineCap = "round";
-        c.beginPath();
-        c.moveTo(-11, 2);
-        c.quadraticCurveTo(0, -5, 11, 2);
-        c.stroke();
-        c.restore();
-        continue;
-      }
-
-      const isHalfLidded = emotion === "kesal" || emotion === "sombong" || emotion === "suram";
-      const eyeH =
-        16 *
-        openFactor *
-        (emotion === "kaget" || emotion === "mimisan" ? 1.18 : isHalfLidded ? 0.65 : 1.0);
-      const eyeW = emotion === "kaget" || emotion === "mimisan" ? 14.5 : 13.5;
-
-      if (openFactor <= 0.16) {
-        c.strokeStyle = "#3b2d54";
-        c.lineWidth = 2.8;
-        c.beginPath();
-        c.moveTo(-12, 2);
-        c.quadraticCurveTo(0, 6, 12, 2);
-        c.stroke();
-        c.restore();
-        continue;
-      }
-
-      // Sklera putih
-      c.fillStyle = "#ffffff";
-      c.beginPath();
-      c.ellipse(0, 0, eyeW, eyeH, 0, 0, Math.PI * 2);
-      c.fill();
-
-      // Iris
-      const irisScale = emotion === "kaget" || emotion === "mimisan" ? 0.65 : 0.92;
-      const pupilOffsetX = emotion === "kesal" ? 3.0 : emotion === "pikir" ? -2.0 : 0.0;
-      const pupilOffsetY = emotion === "kesal" ? -2.5 : emotion === "suram" ? 2.5 : 1.0;
-
-      const grad = c.createLinearGradient(0, -eyeH, 0, eyeH);
-      if (emotion === "cinta") {
-        grad.addColorStop(0, "#be185d");
-        grad.addColorStop(1, "#fb7185");
-      } else if (emotion === "marah") {
-        grad.addColorStop(0, "#7f1d1d");
-        grad.addColorStop(1, "#ef4444");
-      } else {
-        grad.addColorStop(0, "#4c1d95");
-        grad.addColorStop(0.6, "#9333ea");
-        grad.addColorStop(1, "#f472b6");
-      }
-
-      c.fillStyle = grad;
-      c.beginPath();
-      c.ellipse(pupilOffsetX, pupilOffsetY, 9.5 * irisScale, eyeH * 0.86 * irisScale, 0, 0, Math.PI * 2);
-      c.fill();
-
-      // Pupil
-      c.fillStyle = "#1e1033";
-      c.beginPath();
-      c.ellipse(pupilOffsetX, pupilOffsetY, 4.4 * irisScale, eyeH * 0.44 * irisScale, 0, 0, Math.PI * 2);
-      c.fill();
-
-      // Highlight (untuk [cinta] berbentuk hati kecil, [suram] redup)
-      if (emotion !== "suram") {
-        c.fillStyle = "#ffffff";
-        if (emotion === "cinta") {
-          drawMiniHeart(c, -2.5, -eyeH * 0.25, 3.8);
-          c.beginPath();
-          c.arc(3.5, eyeH * 0.28, 1.8, 0, Math.PI * 2);
-          c.fill();
-        } else {
-          c.beginPath();
-          c.arc(-3.5 + pupilOffsetX * 0.4, -eyeH * 0.35, 3.1 * irisScale, 0, Math.PI * 2);
-          c.arc(3.4 + pupilOffsetX * 0.4, eyeH * 0.28, 1.7 * irisScale, 0, Math.PI * 2);
-          c.fill();
-        }
-      }
-
-      // Garis bulu mata atas
-      c.strokeStyle = "#2e1f47";
-      c.lineWidth = 3.2;
-      c.beginPath();
-      c.ellipse(0, -1, eyeW, eyeH, 0, Math.PI * 1.05, Math.PI * 1.95);
-      c.stroke();
-
-      c.restore();
-    }
-  }
-
-  function drawEyebrows(c, emotion) {
-    c.strokeStyle = "#4b3869";
-    c.lineWidth = 2.6;
-    c.lineCap = "round";
-
-    for (const side of [-1, 1]) {
-      const bx = side * 29;
-      c.beginPath();
-      if (emotion === "kesal" || emotion === "marah") {
-        c.moveTo(bx - side * 12, -25);
-        c.lineTo(bx + side * 11, -14);
-      } else if (emotion === "cemberut") {
-        c.moveTo(bx - side * 11, -21);
-        c.lineTo(bx + side * 10, -16);
-      } else if (emotion === "kaget" || emotion === "mimisan") {
-        c.moveTo(bx - 11, -24);
-        c.quadraticCurveTo(bx, -32, bx + 11, -24);
-      } else if (emotion === "sombong") {
-        if (side === -1) {
-          c.moveTo(bx - 11, -24);
-          c.quadraticCurveTo(bx, -29, bx + 11, -22);
-        } else {
-          c.moveTo(bx - 11, -18);
-          c.lineTo(bx + 11, -20);
-        }
-      } else if (emotion === "malu" || emotion === "pikir" || emotion === "nangis" || emotion === "suram") {
-        c.moveTo(bx - side * 11, -18);
-        c.lineTo(bx + side * 11, -24);
-      } else {
-        c.moveTo(bx - 11, -20);
-        c.quadraticCurveTo(bx, -23, bx + 11, -20);
-      }
-      c.stroke();
-    }
-  }
-
-  function drawMouth(c, emotion, openAmt) {
-    const cy = 34;
-
-    if (openAmt < 0.06) {
-      c.strokeStyle = "#b46060";
-      c.lineWidth = 2.4;
-      c.lineCap = "round";
-      c.beginPath();
-      if (emotion === "senang" || emotion === "malu" || emotion === "cinta" || emotion === "sapa") {
-        c.moveTo(-10, cy - 1);
-        c.quadraticCurveTo(0, cy + 7, 10, cy - 1);
-      } else if (emotion === "sombong") {
-        // Senyum miring percaya diri
-        c.moveTo(-9, cy + 2);
-        c.quadraticCurveTo(2, cy + 4, 11, cy - 3);
-      } else if (emotion === "melet") {
-        c.moveTo(-9, cy - 1);
-        c.quadraticCurveTo(0, cy + 4, 9, cy - 1);
-      } else if (emotion === "kesal" || emotion === "marah" || emotion === "suram" || emotion === "nangis") {
-        c.moveTo(-9, cy + 4);
-        c.quadraticCurveTo(0, cy - 3, 9, cy + 4);
-      } else if (emotion === "cemberut") {
-        c.moveTo(-6, cy + 2);
-        c.quadraticCurveTo(0, cy - 1, 6, cy + 2);
-      } else if (emotion === "kaget" || emotion === "mimisan") {
-        c.arc(0, cy + 2, 4.5, 0, Math.PI * 2);
-      } else if (emotion === "pikir") {
-        c.moveTo(-7, cy + 1);
-        c.quadraticCurveTo(2, cy - 2, 9, cy + 2);
-      } else {
-        c.moveTo(-8, cy);
-        c.quadraticCurveTo(0, cy + 3.5, 8, cy);
-      }
-      c.stroke();
-
-      // Lidah melet kecil
-      if (emotion === "melet") {
-        c.fillStyle = "#fb7185";
-        c.strokeStyle = "#be185d";
-        c.lineWidth = 1.4;
-        c.beginPath();
-        c.ellipse(2, cy + 5, 5.5, 6.5, 0.1, 0, Math.PI * 2);
-        c.fill();
-        c.stroke();
-      }
-      return;
-    }
-
-    // Mulut terbuka untuk lip-sync
-    const mouthW = 7 + openAmt * 7;
-    const mouthH = 2.5 + openAmt * 11.5;
-
-    c.fillStyle = "#88293b";
-    c.strokeStyle = "#b46060";
-    c.lineWidth = 2;
-    c.beginPath();
-    c.ellipse(0, cy + openAmt * 2, mouthW, mouthH, 0, 0, Math.PI * 2);
-    c.fill();
-    c.stroke();
-
-    if (openAmt > 0.22) {
-      c.fillStyle = "#fb7185";
-      c.beginPath();
-      c.ellipse(0, cy + openAmt * 2 + mouthH * 0.42, mouthW * 0.62, mouthH * 0.44, 0, 0, Math.PI * 2);
-      c.fill();
-    }
-  }
-
-  function drawEmotionAccents(c, emotion, t) {
-    if (emotion === "senang" || emotion === "sapa") {
-      c.fillStyle = "#fde047";
-      const pulse = 0.8 + Math.sin(t * 6) * 0.2;
-      drawSparkle(c, 68, -46, 8 * pulse);
-      drawSparkle(c, -72, -32, 6 * pulse);
-    } else if (emotion === "cinta") {
-      c.fillStyle = "#f43f5e";
-      const bob = Math.sin(t * 4.5) * 4;
-      drawMiniHeart(c, 66, -48 + bob, 8);
-      drawMiniHeart(c, -68, -36 - bob, 6);
-    } else if (emotion === "kesal" || emotion === "marah") {
-      c.strokeStyle = emotion === "marah" ? "#dc2626" : "#ef4444";
-      c.lineWidth = emotion === "marah" ? 3.2 : 2.5;
-      c.lineCap = "round";
-      const ax = 54;
-      const ay = -54;
-      c.beginPath();
-      c.moveTo(ax - 7, ay - 3);
-      c.quadraticCurveTo(ax - 2, ay - 2, ax - 3, ay - 7);
-      c.moveTo(ax + 7, ay - 3);
-      c.quadraticCurveTo(ax + 2, ay - 2, ax + 3, ay - 7);
-      c.moveTo(ax - 7, ay + 3);
-      c.quadraticCurveTo(ax - 2, ay + 2, ax - 3, ay + 7);
-      c.moveTo(ax + 7, ay + 3);
-      c.quadraticCurveTo(ax + 2, ay + 2, ax + 3, ay + 7);
-      c.stroke();
-    } else if (emotion === "kaget" || emotion === "mimisan") {
-      c.fillStyle = emotion === "mimisan" ? "#ef4444" : "#facc15";
-      c.font = "bold 22px Segoe UI, sans-serif";
-      c.fillText(emotion === "mimisan" ? "!!" : "!", 62, -48);
-    } else if (emotion === "pikir") {
-      c.fillStyle = "#38bdf8";
-      c.font = "bold 20px Segoe UI, sans-serif";
-      c.fillText("?", 62, -48 + Math.sin(t * 3) * 3);
-    } else if (emotion === "suram") {
-      // Garis-garis aura suram vertikal
-      c.strokeStyle = "rgba(71, 85, 105, 0.7)";
-      c.lineWidth = 2;
-      for (let i = 0; i < 4; i++) {
-        const lx = 50 + i * 6;
-        c.beginPath();
-        c.moveTo(lx, -70);
-        c.lineTo(lx, -40);
-        c.stroke();
-      }
-    }
-  }
-
-  function drawSparkle(c, x, y, r) {
-    c.beginPath();
-    c.moveTo(x, y - r);
-    c.quadraticCurveTo(x, y, x + r, y);
-    c.quadraticCurveTo(x, y, x, y + r);
-    c.quadraticCurveTo(x, y, x - r, y);
-    c.quadraticCurveTo(x, y, x, y - r);
-    c.fill();
-  }
-
-  function drawMiniHeart(c, x, y, size) {
-    c.beginPath();
-    c.moveTo(x, y + size * 0.35);
-    c.bezierCurveTo(x - size, y - size * 0.4, x - size * 0.5, y - size * 1.1, x, y - size * 0.35);
-    c.bezierCurveTo(x + size * 0.5, y - size * 1.1, x + size, y - size * 0.4, x, y + size * 0.35);
-    c.fill();
-  }
-
-  // --------------------------------------------------------------------------
-  // Animation Loop (60 FPS)
-  // --------------------------------------------------------------------------
-
-  function tick(now) {
+  function tick() {
     state.smoothMouth += (state.targetMouth - state.smoothMouth) * 0.42;
     if (state.smoothMouth < 0.004 && state.targetMouth === 0) {
       state.smoothMouth = 0;
@@ -998,19 +455,16 @@
       try {
         const coreModel = state.live2dModel.internalModel && state.live2dModel.internalModel.coreModel;
         if (coreModel && typeof coreModel.setParameterValueById === "function") {
-          coreModel.setParameterValueById("ParamMouthOpenY", state.smoothMouth);
+          coreModel.setParameterValueById(VBRIDGER_MOUTH_OPEN_Y, state.smoothMouth);
         }
       } catch (_) {}
-    } else {
-      updateBlink(now);
-      drawFallbackAvatar(now);
     }
 
     requestAnimationFrame(tick);
   }
 
   // --------------------------------------------------------------------------
-  // Event Listeners HUD & PyWebView Ready
+  // Event Listeners HUD & PyWebView Bridge
   // --------------------------------------------------------------------------
 
   if (btnMute) {
@@ -1057,17 +511,27 @@
     });
   }
 
-  window.addEventListener("pywebviewready", async () => {
-    // 1. Muat konfigurasi awal + model `简` (.model3.json + .exp3.json)
+  let bridgeInitialized = false;
+
+  async function initPyWebViewBridge() {
+    if (bridgeInitialized) return;
+    if (!window.pywebview || !window.pywebview.api) return;
+    bridgeInitialized = true;
+
+    let modelUrl = "./model/jian.model3.json";
     try {
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.get_initial_config) {
+      if (typeof window.pywebview.api.get_initial_config === "function") {
         const cfg = await window.pywebview.api.get_initial_config();
         if (cfg) {
           if (typeof cfg.muted === "boolean") {
             window.setMutedState(cfg.muted);
           }
-          if (cfg.model_url) {
-            await loadAvatarModel(cfg.model_url);
+          if (
+            cfg.model_url &&
+            !/^[a-zA-Z]:[\\/]/.test(cfg.model_url) &&
+            !cfg.model_url.includes("avatar/model")
+          ) {
+            modelUrl = cfg.model_url;
           }
         }
       }
@@ -1075,17 +539,34 @@
       console.warn("get_initial_config gagal:", err);
     }
 
-    // 2. Sinyal ke Python: renderer siap menerima perintah
-    //    (jembatan JavaScript `on_avatar_ready` -> AvatarController.mark_ready).
-    try {
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.on_avatar_ready) {
-        await window.pywebview.api.on_avatar_ready({ useLive2D: state.useLive2D });
-      }
-    } catch (err) {
-      console.warn("on_avatar_ready gagal:", err);
-    }
-  });
+    const loaded = await loadAvatarModel(modelUrl);
 
-  activateFallbackMode();
+    if (typeof window.pywebview.api.on_avatar_ready === "function") {
+      try {
+        await window.pywebview.api.on_avatar_ready({ useLive2D: loaded });
+      } catch (_) {
+        try {
+          await window.pywebview.api.on_avatar_ready();
+        } catch (err2) {
+          console.error("on_avatar_ready gagal total:", err2);
+        }
+      }
+    }
+  }
+
+  window.addEventListener("pywebviewready", initPyWebViewBridge);
+
+  if (window.pywebview && window.pywebview.api) {
+    initPyWebViewBridge();
+  } else {
+    const bridgePoller = setInterval(() => {
+      if (window.pywebview && window.pywebview.api) {
+        clearInterval(bridgePoller);
+        initPyWebViewBridge();
+      }
+    }, 100);
+    setTimeout(() => clearInterval(bridgePoller), 15000);
+  }
+
   requestAnimationFrame(tick);
 })();

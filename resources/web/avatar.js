@@ -254,13 +254,25 @@
         }
       }
 
-      const baseW = model.internalModel ? model.internalModel.width : model.width;
-      const baseH = model.internalModel ? model.internalModel.height : model.height;
-      const scale = Math.min(w / baseW, h / baseH) * 1.08;
-      model.scale.set(scale);
-      model.anchor.set(0.5, 0.5);
-      model.x = w * 0.5;
-      model.y = h * 0.55;
+      // Konfigurasi zoom & posisi vertikal model (ubah angka ini sesuai selera)
+      const MODEL_ZOOM = 2.5;      // 1.08 = full body | 1.9 - 2.2 = half body | 2.6 = close-up
+      const MODEL_Y_RATIO = 1.23;  // Semakin besar zoom, naikkan nilai ini agar kepala tidak terpotong
+
+      const fitModel = () => {
+        const currentW = stageEl.clientWidth || 380;
+        const currentH = stageEl.clientHeight || 360;
+        const baseW = model.internalModel ? model.internalModel.width : model.width;
+        const baseH = model.internalModel ? model.internalModel.height : model.height;
+        const scale = Math.min(currentW / baseW, currentH / baseH) * MODEL_ZOOM;
+
+        model.scale.set(scale);
+        model.anchor.set(0.5, 0.5);
+        model.x = currentW * 0.5;
+        model.y = currentH * MODEL_Y_RATIO;
+      };
+
+      fitModel();
+      window.addEventListener("resize", fitModel);
 
       // Injeksi parameter setiap frame sebelum physics/render agar tidak tertimpa idle motion
       if (model.internalModel && typeof model.internalModel.on === "function") {

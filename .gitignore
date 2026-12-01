@@ -118,3 +118,7 @@ logs/
 .pytest_cache/
 .coverage
 htmlcov/
+# --- Tahap 7: Memori jangka panjang (SQLite lokal) ---
+data/
+companion_memory.db
+companion_memory.db-*

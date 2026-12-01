@@ -73,6 +73,13 @@ def _env_int(key: str, default: int) -> int:
         return default
 
 
+def _env_bool(key: str, default: bool) -> bool:
+    raw = os.environ.get(key)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
 # ---------------------------------------------------------------------------
 # Daftar 15 Tag Ekspresi Jian & Skema Pydantic
 # ---------------------------------------------------------------------------
@@ -616,6 +623,23 @@ class CharacterBrain:
         # System prompt persona Jian — permanen di indeks ke-0 pesan.
         self.system_prompt: str = _env_str("JIAN_SYSTEM_PROMPT", JIAN_SYSTEM_PROMPT) or JIAN_SYSTEM_PROMPT
 
+        # --- Tahap 7: Memori jangka panjang lintas sesi (SQLite) ---
+        # System prompt utama (Modelfile) di indeks 0 TIDAK diubah; Modelfile TIDAK disentuh.
+        self.enable_long_term_memory: bool = _env_bool("ENABLE_LONG_TERM_MEMORY", True)
+        self.memory = None
+        if self.enable_long_term_memory:
+            try:
+                from core.memory import CompanionMemory
+
+                self.memory = CompanionMemory(enabled=True)
+            except Exception as e:
+                logger.warning(f"Memori jangka panjang dinonaktifkan: {e}")
+                self.memory = None
+
+        # --- Tahap 7: On-demand screen awareness (vision) ---
+        self.enable_vision: bool = _env_bool("ENABLE_VISION", False)
+        self.vision_model: str = _env_str("OLLAMA_VISION_MODEL", "")  # kosong -> pakai OLLAMA_MODEL
+
         # ------------------------------------------------------------------
         # Sliding Window Context (collections.deque)
         #   - MAX_HISTORY_TURNS  : jumlah pasangan user+assistant (default 10)
@@ -695,20 +719,71 @@ class CharacterBrain:
         self.chat_history.append({"role": "user", "content": user_text.strip()})
         self.chat_history.append({"role": "assistant", "content": raw_text})
         self._trim_history()
+        # Tahap 7: simpan fakta penting ke memori jangka panjang (tidak menambah latensi utama)
+        self._remember(user_text)
+
+    def _remember(self, user_text: str) -> None:
+        if self.memory is None:
+            return
+        try:
+            self.memory.remember_from_user(user_text)
+        except Exception as e:
+            logger.debug(f"memori remember_from_user error: {e}")
 
     def build_messages(self, user_text: str) -> list[dict[str, str]]:
         """
         Susun payload messages untuk Ollama:
-            [0]                 = {"role":"system", content=Jian persona}   (permanen)
-            [1 : 1+len(history)]= sliding window deque(maxlen=MAX_HISTORY_TURNS*2)
+            [0]                 = {"role":"system", content=Jian persona}   (permanen; Modelfile utuh)
+            [1] (opsional)      = {"role":"system", content=<memori jangka panjang ringkas>}
+                                  tepat sebelum riwayat deque sliding window
+            [...]               = sliding window deque(maxlen=MAX_HISTORY_TURNS*2)
             [-1]                = {"role":"user", content=user_text}
         Riwayat selalu valid & tidak pernah melebihi batas window.
+        System prompt utama di indeks 0 TIDAK diubah & `Modelfile` TIDAK disentuh.
         """
         history = [m for m in self.chat_history if m.get("role") in ("user", "assistant")]
         messages: list[dict[str, str]] = [{"role": "system", "content": self.system_prompt}]
+
+        # Tahap 7: injeksi memori jangka panjang (ringkas) tepat sebelum deque sliding window
+        memory_msg = self._memory_message(str(user_text or ""))
+        if memory_msg is not None:
+            messages.append(memory_msg)
+
         messages.extend(dict(m) for m in history)
         messages.append({"role": "user", "content": str(user_text or "").strip()})
         return messages
+
+    def _select_model(self, images: Optional[list[str]]) -> str:
+        """Pilih model: `OLLAMA_VISION_MODEL` bila ada gambar & di-set, else `OLLAMA_MODEL`."""
+        if images and self.vision_model:
+            return self.vision_model
+        return self.model
+
+    def _memory_message(self, query: str) -> Optional[dict[str, str]]:
+        """Bangun pesan sistem ringkas dari memori jangka panjang (atau None)."""
+        if self.memory is None:
+            return None
+        try:
+            mems = self.memory.get_relevant_memories(query, limit=6)
+        except Exception as e:
+            logger.debug(f"get_relevant_memories error: {e}")
+            return None
+        if not mems:
+            return None
+        lines = []
+        for m in mems:
+            cat = str(m.get("category", "")).strip()
+            content = str(m.get("content", "")).strip()
+            if not content:
+                continue
+            lines.append(f"- ({cat}) {content}" if cat else f"- {content}")
+        if not lines:
+            return None
+        content = (
+            "Konteks memori pengguna dari sesi sebelumnya (gunakan jika relevan, "
+            "jangan sebut bahwa kamu menyimpan ini secara eksplisit):\n" + "\n".join(lines)
+        )
+        return {"role": "system", "content": content}
 
     def clear_history(self) -> None:
         """Reset memori percakapan."""
@@ -727,9 +802,11 @@ class CharacterBrain:
         self,
         user_text: str,
         language: str = "id",
+        images: Optional[list[str]] = None,
     ) -> VTuberResponse:
         """
         Kirim pesan user ke Ollama dan kembalikan VTuberResponse bertag ekspresi.
+        `images` opsional: list base64 (Tahap 7 screen-awareness) -> param `images`.
         """
         if not user_text.strip():
             logger.warning("chat() dipanggil dengan teks kosong.")
@@ -738,7 +815,7 @@ class CharacterBrain:
         messages = self.build_messages(user_text)
 
         payload = {
-            "model": self.model,
+            "model": self._select_model(images),
             "messages": messages,
             "stream": False,
             "options": {
@@ -747,6 +824,8 @@ class CharacterBrain:
                 "repeat_penalty": 1.15,
             },
         }
+        if images:
+            payload["images"] = list(images)
 
         logger.debug(
             f"-> Ollama | model={self.model} | "
@@ -807,6 +886,7 @@ class CharacterBrain:
         self,
         user_text: str,
         language: str = "id",
+        images: Optional[list[str]] = None,
     ) -> AsyncIterator[SpeechSegment]:
         """
         Streaming Ollama (NDJSON `stream=True`) -> async generator `SpeechSegment`.
@@ -828,7 +908,7 @@ class CharacterBrain:
 
         messages = self.build_messages(user_text)
         payload = {
-            "model": self.model,
+            "model": self._select_model(images),
             "messages": messages,
             "stream": True,
             "options": {
@@ -837,6 +917,8 @@ class CharacterBrain:
                 "repeat_penalty": 1.15,
             },
         }
+        if images:
+            payload["images"] = list(images)
 
         parser = StreamingSegmentParser()
         emitted_any = False
@@ -883,6 +965,14 @@ class CharacterBrain:
             return
         except httpx.HTTPStatusError as e:
             logger.error(f"Ollama HTTP error {e.response.status_code}: {e.response.text[:200]}")
+            if images:
+                # Tahap 7: model mungkin tidak mendukung gambar -> anggun, tidak crash
+                logger.warning("Model Ollama mungkin tidak mendukung input gambar (vision).")
+                yield SpeechSegment(
+                    emosi="malu",
+                    teks="Maaf, model AI sekarang belum bisa melihat gambar layar. Coba pakai model vision atau jelaskan apa yang terlihat ya!",
+                )
+                return
             for seg in _next_fallback().segments:
                 yield seg
             return

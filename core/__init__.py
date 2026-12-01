@@ -5,3 +5,5 @@
 #   - llm.py    : LLM Ollama karakter Jian + sliding window + streaming + tag emosi - CharacterBrain
 #   - voice.py  : TTS pipeline (piper.exe subprocess -> RVC ONNX GPU) + playback/RMS lip-sync
 #   - avatar.py : AvatarController thread-safe Python-JS bridge (15 ekspresi kanonik)
+#   - memory.py   : memori jangka panjang SQLite (data/companion_memory.db) - CompanionMemory
+#   - vision.py   : on-demand screen awareness (PIL.ImageGrab -> JPEG base64)

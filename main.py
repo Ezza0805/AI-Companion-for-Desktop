@@ -120,6 +120,13 @@ def _env_int(key: str, default: int) -> int:
         return default
 
 
+def _env_str_os(key: str, default: str) -> str:
+    raw = os.environ.get(key)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip()
+
+
 def check_python_version() -> None:
     """Verifikasi versi Python minimal yang dibutuhkan."""
     major, minor = sys.version_info.major, sys.version_info.minor
@@ -274,6 +281,14 @@ class VTuberAssistant:
         # status bicara untuk barge-in
         self._speaking_flag = threading.Event()
 
+        # ---- Tahap 7: Push-to-Talk + Vision + Tray/Hotkeys ----
+        self.ptt_mode = _env_bool("PTT_MODE", False)
+        self._ptt_active = threading.Event()
+        self.enable_vision = _env_bool("ENABLE_VISION", False) or bool(getattr(self.brain, "enable_vision", False))
+
+        self._tray = None
+        self._hotkeys = None
+
         self._piper_available = False
         self._warned_no_piper = False
         self._loop_thread: Optional[threading.Thread] = None
@@ -316,15 +331,24 @@ class VTuberAssistant:
     # Kontrol Mini-HUD (JsApiBridge callbacks)
     # ------------------------------------------------------------------
 
-    def toggle_mute(self, muted: bool) -> None:
+    def toggle_mute(self, muted: Optional[bool] = None) -> bool:
         """
-        Sinkronisasi `toggle_mute()` (tombol `Mic Aktif` / `Mic Muted`):
+        Sinkronisasi `toggle_mute()` (tombol `Mic Aktif` / `Mic Muted`, tray, hotkey `Alt+M`):
 
+        - `muted=None` -> toggle dari state saat ini,
         - saat di-mute: SEGERA hentikan pembacaan audio mikrofon untuk STT
           (`_listen_stop_event.set()` + `_muted_event.set()`),
         - perbarui status di `AvatarController` (`Mic Muted` / `Siap`),
-        - sinkronkan tampilan tombol (`set_muted_ui`).
+        - sinkronkan tampilan tombol (`set_muted_ui`) + `JsApi.is_muted`.
+        Kembalikan status muted akhir.
         """
+        if muted is None:
+            muted = not self._muted_event.is_set()
+        muted = bool(muted)
+        self._apply_mute(muted)
+        return muted
+
+    def _apply_mute(self, muted: bool) -> None:
         if muted:
             self._muted_event.set()
             self._listen_stop_event.set()     # putus pembacaan mic untuk STT
@@ -335,11 +359,41 @@ class VTuberAssistant:
             logger.info("Mikrofon diaktifkan (toggle_mute).")
 
         try:
-            self.avatar.set_muted_ui(bool(muted))
+            self.avatar.set_muted_ui(muted)
         except Exception as e:
             logger.debug(f"set_muted_ui warning: {e}")
 
+        # sinkronkan JsApi.is_muted
+        try:
+            api = getattr(self.window, "api", None)
+            if api is not None:
+                api.is_muted = muted
+        except Exception:
+            pass
+
         self.avatar.set_status(STATUS_MUTED if muted else STATUS_READY)
+
+    @property
+    def is_muted(self) -> bool:
+        return self._muted_event.is_set()
+
+    # ------------------------------------------------------------------
+    # Tahap 7: Push-to-Talk
+    # ------------------------------------------------------------------
+
+    def _handle_ptt(self, active: bool) -> None:
+        """Push-to-Talk: aktifkan rekaman selama hotkey ditekan; hentikan saat dilepas."""
+        if active:
+            self._ptt_active.set()
+            self._listen_stop_event.clear()
+            logger.debug("Push-to-Talk: active.")
+        else:
+            self._ptt_clear()
+            logger.debug("Push-to-Talk: release.")
+
+    def _ptt_clear(self) -> None:
+        self._ptt_active.clear()
+        self._listen_stop_event.set()   # potong rekaman saat dilepas
 
     def stop_speaking(self) -> None:
         """
@@ -393,6 +447,82 @@ class VTuberAssistant:
 
     def _handle_stop_speaking(self) -> None:  # kompatibel penamaan lama
         self.stop_speaking()
+
+    # ------------------------------------------------------------------
+    # Tahap 7: visibility, reset bounds, clean shutdown
+    # ------------------------------------------------------------------
+
+    def toggle_visibility(self) -> bool:
+        """Tampilkan / Sembunyikan avatar (tray & hotkey `Alt+H`)."""
+        return self.window.toggle_visibility()
+
+    def reset_window_bounds(self) -> None:
+        """Reset posisi (kanan bawah) & skala jendela ke default."""
+        self.window.reset_window_bounds()
+
+    def _start_accessories(self) -> None:
+        """Tahap 7: system tray + global hotkeys."""
+        try:
+            from ui.tray import SystemTray
+
+            self._tray = SystemTray(self, title="Jian")
+            self._tray.start()
+        except Exception as e:
+            logger.warning(f"System tray gagal dimulai: {e}")
+            self._tray = None
+
+        try:
+            from ui.hotkeys import HotkeyManager
+
+            self._hotkeys = HotkeyManager(
+                on_toggle_mute=lambda: self.toggle_mute(),
+                on_stop_speaking=self.stop_speaking,
+                on_toggle_window=self.toggle_visibility,
+                on_ptt=self._handle_ptt,
+                hotkey_toggle_mute=_env_str_os("HOTKEY_TOGGLE_MUTE", "alt+m"),
+                hotkey_stop_speaking=_env_str_os("HOTKEY_STOP_SPEAKING", "alt+s"),
+                hotkey_toggle_window=_env_str_os("HOTKEY_TOGGLE_WINDOW", "alt+h"),
+                ptt_mode=self.ptt_mode,
+                ptt_hotkey=_env_str_os("PTT_HOTKEY", "alt+space"),
+
+            )
+            self._hotkeys.start()
+        except Exception as e:
+            logger.warning(f"Global hotkeys gagal dimulai: {e}")
+            self._hotkeys = None
+
+    def _stop_accessories(self) -> None:
+        if self._hotkeys is not None:
+            try:
+                self._hotkeys.stop()
+            except Exception:
+                pass
+            self._hotkeys = None
+        if self._tray is not None:
+            try:
+                self._tray.stop()
+            except Exception:
+                pass
+            self._tray = None
+
+    def close_app(self) -> None:
+        """
+        Keluar aplikasi bersih: pembersihan thread, audio stream, tray icon,
+        hotkeys, cursor tracker, server statis, dan jendela.
+        """
+        logger.info("close_app() — keluar aplikasi.")
+        self._handle_close()
+        self._stop_accessories()
+        # hentikan audio
+        try:
+            self.voice.stop()
+        except Exception:
+            pass
+        # tutup jendela
+        try:
+            self.window.close()
+        except Exception as e:
+            logger.debug(f"window.close() warning: {e}")
 
     # ------------------------------------------------------------------
     # Interupsi helpers
@@ -489,6 +619,9 @@ class VTuberAssistant:
         self.avatar.set_status(STATUS_THINKING)
         self.avatar.set_emotion("pikir")
 
+        # Tahap 7: On-Demand Screen Awareness (Vision) — tangkap layar bila diminta
+        images = self._maybe_capture_screen(user_text)
+
         # antrean kalimat thread-safe
         sentence_queue: queue.Queue = queue.Queue()
         self._sentence_queue = sentence_queue
@@ -497,7 +630,11 @@ class VTuberAssistant:
         async def producer() -> None:
             """LLM streaming -> parser emosi -> pecah kalimat -> antrean."""
             try:
-                async for seg in self.brain.chat_stream(user_text, language="id"):
+                if images:
+                    stream = self.brain.chat_stream(user_text, language="id", images=images)
+                else:
+                    stream = self.brain.chat_stream(user_text, language="id")
+                async for seg in stream:
                     if self.interrupt_event.is_set() or self._app_stop_event.is_set():
                         break
                     text = sanitize_for_tts(strip_emotion_tags(seg.teks))
@@ -563,6 +700,24 @@ class VTuberAssistant:
             self.avatar.set_emotion(NEUTRAL_EMOTION)
         if not self._app_stop_event.is_set():
             self.avatar.set_status(self._status_after_idle())
+
+    def _maybe_capture_screen(self, user_text: str) -> Optional[list[str]]:
+        """Tahap 7: tangkap layar base64 bila vision aktif + frasa pemicu; None bila tidak."""
+        if not getattr(self, "enable_vision", False):
+            return None
+        try:
+            from core.vision import capture_screen_base64, is_vision_request
+
+            if not is_vision_request(user_text):
+                return None
+            img = capture_screen_base64(max_width=1024, quality=85)
+            if not img:
+                logger.warning("Vision: tangkapan layar gagal; lanjut tanpa gambar.")
+                return None
+            return [img]
+        except Exception as e:
+            logger.warning(f"Vision capture error: {e}; lanjut tanpa gambar.")
+            return None
 
     async def _speak_segment(self, seg: SpeechSegment, sentence_queue: queue.Queue) -> None:
         """Sintesis (Piper + RVC) + playback + subtitle + emosi + RMS lip-sync satu kalimat."""
@@ -649,6 +804,12 @@ class VTuberAssistant:
         while self._muted_event.is_set() and not self._app_stop_event.is_set():
             self.avatar.set_status(STATUS_MUTED)
             await asyncio.sleep(0.15)
+
+        # Tahap 7 Push-to-Talk: hanya rekam selama hotkey ditekan/diaktifkan
+        if self.ptt_mode:
+            while not self._ptt_active.is_set() and not self._app_stop_event.is_set():
+                self.avatar.set_status(STATUS_MUTED)
+                await asyncio.sleep(0.1)
 
         if self._app_stop_event.is_set():
             return ""
@@ -778,9 +939,13 @@ class VTuberAssistant:
                 # background asyncio daemon thread
                 self.start_orchestrator()
 
+                # Tahap 7: system tray + global hotkeys (+PTT)
+                self._start_accessories()
+
             webview.start(func=_bootstrap, debug=debug)
         finally:
             self._handle_close()
+            self._stop_accessories()
             self.avatar.mark_closed()
             self.window._stop_static_server()  # noqa: SLF001 (bersihkan server statis)
 

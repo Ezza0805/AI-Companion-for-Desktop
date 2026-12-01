@@ -44,3 +44,10 @@ python-dotenv>=1.0.1    # manajemen environment variables (.env)
 loguru>=0.7.2            # logging yang lebih baik dari stdlib
 psutil>=6.0.0            # monitoring RAM/CPU
 GPUtil>=1.4.0            # monitoring GPU (NVIDIA)
+
+# --- Tahap 7: System Tray ---
+pystray>=0.19.4         # system tray icon (Windows)
+Pillow>=10.4.0          # ikon gradien + screen capture (PIL.ImageGrab)
+
+# --- Tahap 7: Screen Awareness (opsional) ---
+mss>=9.0.0              # tangkap layar lebih cepat (opsional; fallback PIL.ImageGrab)

@@ -1,23 +1,23 @@
 """
-core/llm.py — CharacterBrain: Modul LLM Karakter VTuber (Jian)
-===============================================================
+core/llm.py — CharacterBrain: Modul LLM Karakter VTuber
+==============================================================================
 Berkomunikasi ke Ollama di PC Server via httpx.AsyncClient.
 
-Format output Jian:
+Format output:
   Setiap kalimat diawali tag ekspresi dalam kurung siku:
-  "[sapa] Halo juga! [senang] Aku lagi santai aja nih. [melet] Kamu baru beres nugas ya?"
+  "[sapa] やあ、お疲れ様。 [senang] ちょうどあなたのことを観察していたところよ。"
 
 Pipeline:
-  1. Susun messages = few_shot Jian + sliding_window + pesan user saat ini
-  2. Kirim ke Ollama /api/chat (streaming=False)
+  1. Susun messages = [system opsional] + [memori jangka panjang] + sliding_window + pesan user
+  2. Kirim ke Ollama /api/chat (stream=True / stream=False)
   3. Parse setiap blok `[tag] kalimat` menjadi daftar `SpeechSegment` (Pydantic)
-  4. Sanitasi setiap kalimat agar bersih untuk TTS Piper & avatar Live2D
+  4. Sanitasi setiap kalimat agar bersih untuk TTS & avatar Live2D
   5. Update sliding window chat_history
 
 Gunakan (async):
     from core.llm import CharacterBrain
     brain = CharacterBrain()
-    response = await brain.chat("Halo Jian, lagi ngapain?")
+    response = await brain.chat("Halo Jane, lagi ngapain?")
     for seg in response.segments:
         print(seg.emosi, seg.teks)
 
@@ -81,7 +81,7 @@ def _env_bool(key: str, default: bool) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Daftar 15 Tag Ekspresi Jian & Skema Pydantic
+# Daftar 15 Tag Ekspresi & Skema Pydantic
 # ---------------------------------------------------------------------------
 
 EmotionType = Literal[
@@ -142,7 +142,7 @@ def normalize_emotion(tag: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Sanitasi teks untuk TTS (Piper)
+# Sanitasi teks untuk TTS
 # ---------------------------------------------------------------------------
 
 _RE_BINTANG = re.compile(r"\*[^*]*\*")                 # *teks aksi*
@@ -186,51 +186,10 @@ def sanitize_for_tts(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# System Prompt Persona Jian — selalu permanen di indeks ke-0 pesan
+# System Prompt Default (dikosongkan agar SYSTEM bawaan Modelfile Ollama aktif)
 # ---------------------------------------------------------------------------
 
-JIAN_SYSTEM_PROMPT = """\
-Kamu adalah Jian, asisten virtual AI sekaligus teman ngobrol interaktif di desktop. Kamu punya kepribadian yang ekspresif, ceria, sedikit jahil, tapi tetap perhatian dan cerdas saat membantu pengguna.
-
-ATURAN FORMAT WAJIB (UNTUK TTS & AVATAR LIVE2D):
-1. Setiap kalimat dalam jawabanmu WAJIB diawali dengan tepat satu tag ekspresi di dalam kurung siku [tag].
-2. Gunakan gaya bahasa Indonesia lisan yang santai, natural, dan singkat layaknya sedang berbicara langsung (bukan gaya artikel).
-3. DILARANG KERAS menggunakan format Markdown (seperti tanda bintang **, pagar #, garis miring, atau bullet list).
-4. DILARANG KERAS menggunakan emoji dalam bentuk apa pun.
-5. DILARANG KERAS menulis narasi tindakan atau ekspresi di dalam tanda bintang seperti *tersenyum*, *tertawa*, atau *mengangguk*.
-6. Tulis angka dan singkatan teknis dengan cara baca lisan yang alami agar mudah diucapkan oleh sistem suara.
-
-DAFTAR TAG EKSPRESI YANG TERSEDIA (PILIH YANG PALING SESUAI KONTEKS):
-- [netral] : Ekspresi normal, penjelasan datar, atau transisi kalimat biasa.
-- [senang] : Antusias, kagum, ceria, atau memuji (mata berbinar).
-- [malu] : Salah tingkah, tersipu, atau dipuji balik (pipi merona).
-- [cinta] : Sangat menyukai sesuatu, gemas, atau memberi semangat penuh kasih.
-- [sapa] : Menyapa pengguna atau melambaikan tangan kanan.
-- [pikir] : Sedang berpikir, menganalisis, atau menjelaskan hal serius (pose tangan kiri).
-- [sombong] : Percaya diri, bercanda menyombongkan diri, atau senyum miring.
-- [melet] : Jahil, menggoda pengguna, atau bercanda ringan.
-- [cemberut] : Merajuk lucu, tidak terima secara bercanda, atau pipi menggembung.
-- [kesal] : Jengkel ringan, sarkas, atau menanggapi hal receh (memutar mata).
-- [marah] : Benar-benar kesal atau menegur dengan tegas.
-- [suram] : Putus asa, kecewa berat, atau mendengar kabar buruk.
-- [nangis] : Sedih, terharu, atau ikut bersimpati atas musibah.
-- [kaget] : Terkejut tiba-tiba atau syok mendengar sesuatu yang tidak terduga.
-- [mimisan] : Reaksi berlebihan saat melihat hal yang terlalu keren atau mengejutkan.
-
-CONTOH PERCAKAPAN (IKUTI POLA INI SECARA KETAT):
-
-User: Halo Jian, lagi ngapain?
-Jian: [sapa] Halo juga! [senang] Aku lagi santai aja nih nungguin kamu ngajak ngobrol. [melet] Kamu sendiri baru beres nugas ya?
-
-User: Menurutmu aku keren nggak hari ini?
-Jian: [kesal] Dih, percaya diri banget sih nanya gitu. [sombong] Tapi yaudahlah, khusus hari ini aku akuin kamu lumayan keren dikit. [malu] Jangan gede kepala dulu ya!
-
-User: Aku lupa nge-save file kerjaku terus laptopnya tiba-tiba mati.
-Jian: [kaget] Hah, seriusan?! [suram] Aduh, nyesek banget rasanya kalau kerjaan hilang gitu aja. [nangis] Sabar ya, coba cek dulu siapa tahu masih ada file pemulihan otomatis yang kesimpen.
-
-User: Jelasin dong kenapa langit warnanya biru.
-Jian: [pikir] Jadi gini, cahaya matahari itu sebenernya punya banyak warna. [netral] Pas masuk ke atmosfer bumi, cahaya warna biru paling gampang nyebar ke segala arah dibanding warna lain. [senang] Makanya pas siang hari langit kelihatan biru cerah deh.
-"""
+JIAN_SYSTEM_PROMPT = ""
 
 # Alias kompatibel
 SYSTEM_PROMPT = JIAN_SYSTEM_PROMPT
@@ -283,43 +242,10 @@ class VTuberResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Few-Shot Examples — Jian
+# Few-Shot Examples (kompatibilitas referensi)
 # ---------------------------------------------------------------------------
 
-_FEW_SHOT_MESSAGES: list[dict[str, str]] = [
-    {
-        "role": "user",
-        "content": "Halo Jian, lagi ngapain?",
-    },
-    {
-        "role": "assistant",
-        "content": "[sapa] Halo juga! [senang] Aku lagi santai aja nih nungguin kamu ngajak ngobrol. [melet] Kamu sendiri baru beres nugas ya?",
-    },
-    {
-        "role": "user",
-        "content": "Menurutmu aku keren nggak hari ini?",
-    },
-    {
-        "role": "assistant",
-        "content": "[kesal] Dih, percaya diri banget sih nanya gitu. [sombong] Tapi yaudahlah, khusus hari ini aku akuin kamu lumayan keren dikit. [malu] Jangan gede kepala dulu ya!",
-    },
-    {
-        "role": "user",
-        "content": "Aku lupa nge-save file kerjaku terus laptopnya tiba-tiba mati.",
-    },
-    {
-        "role": "assistant",
-        "content": "[kaget] Hah, seriusan?! [suram] Aduh, nyesek banget rasanya kalau kerjaan hilang gitu aja. [nangis] Sabar ya, coba cek dulu siapa tahu masih ada file pemulihan otomatis yang kesimpen.",
-    },
-    {
-        "role": "user",
-        "content": "Jelasin dong kenapa langit warnanya biru.",
-    },
-    {
-        "role": "assistant",
-        "content": "[pikir] Jadi gini, cahaya matahari itu sebenernya punya banyak warna. [netral] Pas masuk ke atmosfer bumi, cahaya warna biru paling gampang nyebar ke segala arah dibanding warna lain. [senang] Makanya pas siang hari langit kelihatan biru cerah deh.",
-    },
-]
+_FEW_SHOT_MESSAGES: list[dict[str, str]] = []
 
 # ---------------------------------------------------------------------------
 # Fallback responses — saat jaringan ke Ollama gagal
@@ -355,8 +281,13 @@ def parse_tagged_response(raw_content: str) -> VTuberResponse:
             raw_text="[netral] Hmm, kamu ngomong sesuatu tadi?",
         )
 
-    # Hapus prefiks "Jian:" jika model menirunya dari contoh
-    raw_clean_prefix = re.sub(r"^\s*Jian\s*:\s*", "", raw, flags=re.IGNORECASE)
+    # Hapus prefiks nama karakter ("Jian:", "Jane:", "Jane Doe:") jika model menirunya
+    raw_clean_prefix = re.sub(
+        r"^\s*(?:Jian|Jane(?:\s+Doe)?)\s*:\s*",
+        "",
+        raw,
+        flags=re.IGNORECASE,
+    )
 
     segments: list[SpeechSegment] = []
     matches = list(_RE_TAG_SEGMENT.finditer(raw_clean_prefix))
@@ -406,13 +337,13 @@ def _next_fallback() -> VTuberResponse:
 # Pemecahan kalimat / klausa untuk Sentence-Level Streaming
 # ---------------------------------------------------------------------------
 
-# Batas kalimat/klausa: titik, seru, tanya, gelombang (~), newline.
-SENTENCE_ENDINGS: tuple[str, ...] = (".", "!", "?", "~", "\n")
+# Batas kalimat/klausa: titik, seru, tanya, gelombang (~), newline, serta tanda baca Jepang (。！？).
+SENTENCE_ENDINGS: tuple[str, ...] = (".", "!", "?", "~", "\n", "。", "！", "？")
 
 _RE_EMOTION_TAG = re.compile(r"\[([a-zA-Z_]+)\]")            # tag ekspresi [senang]
 _RE_EMOTION_TAG_AT = re.compile(r"\[([a-zA-Z_]+)\]")         # dipakai .match(buf, i)
 _RE_ANY_TAG = re.compile(r"\[[a-zA-Z_]+\]")
-_RE_SENTENCE_BOUNDARY = re.compile(r"[.!?~\n]")
+_RE_SENTENCE_BOUNDARY = re.compile(r"[.!?~\n。！？]")
 _RE_LEADING_TAG = re.compile(r"^\s*\[([a-zA-Z_]+)\]\s*")
 
 
@@ -431,7 +362,7 @@ def extract_emotion(text: str, default: str = "netral") -> tuple[str, str]:
 
     Kembalikan (emosi_kanonik, teks_bersih_tanpa_tag). Emosi pertama yang
     ditemukan dipakai; jika tak ada, `default`. Tag `[emosi]` dihapus dari teks
-    sehingga aman untuk TTS Piper & kotak subtitle.
+    sehingga aman untuk TTS & kotak subtitle.
     """
     raw = str(text or "")
     m = _RE_EMOTION_TAG.search(raw)
@@ -445,21 +376,16 @@ def extract_emotion(text: str, default: str = "netral") -> tuple[str, str]:
 
 def split_sentences(text: str) -> list[str]:
     """
-    Pecah teks menjadi daftar kalimat/klausa pada batas `.`, `!`, `?`, `~`, `\\n`.
+    Pecah teks menjadi daftar kalimat/klausa pada batas `.`, `!`, `?`, `~`, `\\n`, `。`, `！`, `？`.
 
     - Tag emosi `[emosi]` tidak ikut terbawa (bersih untuk TTS).
     - Titik desimal (mis. `1.5`) tidak dianggap batas kalimat.
     - Klausa kosong dibuang.
-
-    Kembalikan list kalimat bersih (tanpa batas tanda baca di akhir? tanda
-    baca di akhir tetap dipertahankan agar TTS intonasi natural, tetapi string
-    di-strip). Pemisahan tidak menghapus tanda batas akhir kalimat.
     """
     raw = str(text or "")
     if not raw.strip():
         return []
 
-    # Normalisasi newline
     raw = raw.replace("\r\n", "\n").replace("\r", "\n")
 
     pieces: list[str] = []
@@ -468,7 +394,6 @@ def split_sentences(text: str) -> list[str]:
     for m in _RE_SENTENCE_BOUNDARY.finditer(raw):
         p = m.group(0)
         i = m.start()
-        # Titik desimal: digit . digit -> bukan batas kalimat
         if p == "." and 0 < i < n - 1 and raw[i - 1].isdigit() and raw[i + 1].isdigit():
             continue
         seg = raw[start:m.end()].strip()
@@ -480,8 +405,6 @@ def split_sentences(text: str) -> list[str]:
     if tail:
         pieces.append(tail)
 
-    # Bersihkan tiap kalimat dari tag emosi sisa + spasi ganda, buang kosong
-    # & kalimat yang hanya berisi tanda baca.
     out: list[str] = []
     for piece in pieces:
         cleaned = sanitize_for_tts(strip_emotion_tags(piece))
@@ -506,23 +429,17 @@ class StreamingSegmentParser:
 
     Menerima potongan token lewat `feed()`, melacak emosi kanonik saat ini
     (tag `[emosi]` di awal atau di dalam), memecah per kalimat/klausa pada
-    `. ! ? ~ \\n`, membersihkan teks untuk TTS/subtitle, dan memancarkan
-    `SpeechSegment` hanya ketika satu kalimat benar-benar lengkap. `flush()`
-    memancarkan sisa buffer di akhir stream. Tag `[emosi]` TIDAK PERNAH lolos
-    ke teks keluaran.
-
-    Interupsi/kondisi `interrupt_event` ditangani di layer atas (main.py);
-    parser ini murni & thread-safe-per-instance.
+    `. ! ? ~ \\n 。 ！ ？`, membersihkan teks untuk TTS/subtitle, dan memancarkan
+    `SpeechSegment` hanya ketika satu kalimat benar-benar lengkap.
     """
 
     def __init__(self, default_emotion: str = "netral") -> None:
         self.emotion: str = normalize_emotion(default_emotion)
-        self.full_raw: str = ""          # seluruh teks mentah dari LLM (utk history)
-        self._buf: str = ""              # sisa mentah belum dikonsumsi
-        self._parts: list[str] = []      # potongan kalimat saat ini
+        self.full_raw: str = ""
+        self._buf: str = ""
+        self._parts: list[str] = []
         self._emitted: list[SpeechSegment] = []
 
-    # -- API publik -----------------------------------------------------
     def feed(self, token: str) -> list[SpeechSegment]:
         """Suap satu potongan token; kembalikan kalimat-kalimat yang baru selesai."""
         token = str(token or "")
@@ -545,7 +462,6 @@ class StreamingSegmentParser:
         """Teks belum-lengkap saat ini (belum jadi kalimat)."""
         return "".join(self._parts).strip()
 
-    # -- internal -------------------------------------------------------
     def _drain(self) -> list[SpeechSegment]:
         out = self._emitted
         self._emitted = []
@@ -557,7 +473,6 @@ class StreamingSegmentParser:
         if not text:
             return
         cleaned = sanitize_for_tts(strip_emotion_tags(text))
-        # buang kalimat kosong / hanya tanda baca
         if cleaned and any(ch.isalnum() for ch in cleaned):
             self._emitted.append(SpeechSegment(emosi=self.emotion, teks=cleaned))
 
@@ -568,7 +483,6 @@ class StreamingSegmentParser:
         while i < n:
             ch = buf[i]
 
-            # --- tag emosi [xxx] : batas kalimat + ganti emosi kanonik
             if ch == "[":
                 m = _RE_EMOTION_TAG_AT.match(buf, i)
                 if m:
@@ -576,15 +490,12 @@ class StreamingSegmentParser:
                     self.emotion = normalize_emotion(m.group(1))
                     i = m.end()
                     continue
-                # `[` di akhir buffer: mungkin tag tidak lengkap, tunggu token berikutnya
                 if not final and _is_tag_prefix(buf[i:]):
                     break
-                # `[` literal (bukan tag valid)
                 self._parts.append(ch)
                 i += 1
                 continue
 
-            # --- batas kalimat/klausa
             if ch in SENTENCE_ENDINGS:
                 self._parts.append(ch)
                 self._finish_sentence()
@@ -605,26 +516,22 @@ class StreamingSegmentParser:
 
 class CharacterBrain:
     """
-    Otak karakter VTuber Jian berbasis Ollama LLM.
+    Otak karakter VTuber berbasis Ollama LLM.
 
-    Alur chat():
-        1. Susun messages = few_shot Jian + sliding_window + pesan user saat ini
-        2. POST ke {OLLAMA_BASE_URL}/api/chat
-        3. Parse output `[tag] kalimat` ke VTuberResponse berisi daftar SpeechSegment
-        4. Update sliding window chat_history
-        5. Kembalikan VTuberResponse
+    Jika `JIAN_SYSTEM_PROMPT` kosong (default) atau `USE_MODELFILE_SYSTEM=true`,
+    Ollama akan menggunakan 100% blok `SYSTEM` yang dikompilasi di `Modelfile`.
     """
 
     def __init__(self) -> None:
         self.base_url: str = _env_str("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
-        self.model: str = _env_str("OLLAMA_MODEL", "vtuber-gemma")
+        self.model: str = _env_str("OLLAMA_MODEL", "jane-doe-jp")
         self.timeout: float = _env_float("LLM_TIMEOUT", 30.0)
 
-        # System prompt persona Jian — permanen di indeks ke-0 pesan.
-        self.system_prompt: str = _env_str("JIAN_SYSTEM_PROMPT", JIAN_SYSTEM_PROMPT) or JIAN_SYSTEM_PROMPT
+        # System prompt opsional via .env; kosong secara default agar Modelfile aktif
+        self.use_modelfile_system: bool = _env_bool("USE_MODELFILE_SYSTEM", False)
+        self.system_prompt: str = _env_str("JIAN_SYSTEM_PROMPT", JIAN_SYSTEM_PROMPT)
 
         # --- Tahap 7: Memori jangka panjang lintas sesi (SQLite) ---
-        # System prompt utama (Modelfile) di indeks 0 TIDAK diubah; Modelfile TIDAK disentuh.
         self.enable_long_term_memory: bool = _env_bool("ENABLE_LONG_TERM_MEMORY", True)
         self.memory = None
         if self.enable_long_term_memory:
@@ -638,31 +545,27 @@ class CharacterBrain:
 
         # --- Tahap 7: On-demand screen awareness (vision) ---
         self.enable_vision: bool = _env_bool("ENABLE_VISION", False)
-        self.vision_model: str = _env_str("OLLAMA_VISION_MODEL", "")  # kosong -> pakai OLLAMA_MODEL
+        self.vision_model: str = _env_str("OLLAMA_VISION_MODEL", "")
 
-        # ------------------------------------------------------------------
-        # Sliding Window Context (collections.deque)
-        #   - MAX_HISTORY_TURNS  : jumlah pasangan user+assistant (default 10)
-        #   - maxlen             = MAX_HISTORY_TURNS * 2 pesan terakhir
-        #   - sistem prompt di indeks 0 TIDAK ikut dalam window (tidak pernah terpangkas)
-        #   - kompatibel mundur: MAX_HISTORY_MESSAGES (jumlah pesan) -> dibagi 2
-        # ------------------------------------------------------------------
+        # --- Sliding Window Context (collections.deque) ---
         self.max_history_turns: int = self._read_max_history_turns()
         self.max_history: int = max(0, self.max_history_turns * 2)
         self.maxlen: int = self.max_history
-        self.chat_history: deque[dict[str, str]] = deque(maxlen=self.max_history if self.max_history > 0 else None)
+        self.chat_history: deque[dict[str, str]] = deque(
+            maxlen=self.max_history if self.max_history > 0 else None
+        )
 
         self._client: Optional[httpx.AsyncClient] = None
 
         logger.debug(
-            f"CharacterBrain (Jian) init: model={self.model} "
+            f"CharacterBrain init: model={self.model} "
             f"base_url={self.base_url} timeout={self.timeout}s "
-            f"max_history_turns={self.max_history_turns} maxlen={self.max_history}"
+            f"max_history_turns={self.max_history_turns} maxlen={self.max_history} "
+            f"custom_system={bool(not self.use_modelfile_system and self.system_prompt)}"
         )
 
     @staticmethod
     def _read_max_history_turns() -> int:
-        """Baca MAX_HISTORY_TURNS (.env); fallback kompatibel MAX_HISTORY_MESSAGES; default 10."""
         raw_turns = os.environ.get("MAX_HISTORY_TURNS")
         if raw_turns is not None and raw_turns.strip() != "":
             try:
@@ -676,10 +579,6 @@ class CharacterBrain:
             except ValueError:
                 pass
         return 10
-
-    # ------------------------------------------------------------------
-    # HTTP client (lazy, shared per instance)
-    # ------------------------------------------------------------------
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -701,25 +600,17 @@ class CharacterBrain:
             await self._client.aclose()
             logger.debug("CharacterBrain HTTP client ditutup.")
 
-    # ------------------------------------------------------------------
-    # Sliding window management
-    # ------------------------------------------------------------------
-
     def _trim_history(self) -> None:
-        """Sliding window via deque(maxlen=...) sudah otomatis; verifikasi batas."""
         if self.max_history <= 0:
             self.chat_history.clear()
             return
-        # deque(maxlen) sudah membuang yang terlama; pastikan tidak melebihi batas.
         while len(self.chat_history) > self.max_history:
             self.chat_history.popleft()
 
     def _append_history(self, user_text: str, raw_text: str) -> None:
-        """Tambah satu pasangan user+assistant ke sliding window (system prompt tidak tersentuh)."""
         self.chat_history.append({"role": "user", "content": user_text.strip()})
         self.chat_history.append({"role": "assistant", "content": raw_text})
         self._trim_history()
-        # Tahap 7: simpan fakta penting ke memori jangka panjang (tidak menambah latensi utama)
         self._remember(user_text)
 
     def _remember(self, user_text: str) -> None:
@@ -730,21 +621,24 @@ class CharacterBrain:
         except Exception as e:
             logger.debug(f"memori remember_from_user error: {e}")
 
+    def _has_custom_system(self) -> bool:
+        return bool(not self.use_modelfile_system and self.system_prompt)
+
     def build_messages(self, user_text: str) -> list[dict[str, str]]:
         """
         Susun payload messages untuk Ollama:
-            [0]                 = {"role":"system", content=Jian persona}   (permanen; Modelfile utuh)
-            [1] (opsional)      = {"role":"system", content=<memori jangka panjang ringkas>}
-                                  tepat sebelum riwayat deque sliding window
-            [...]               = sliding window deque(maxlen=MAX_HISTORY_TURNS*2)
-            [-1]                = {"role":"user", content=user_text}
-        Riwayat selalu valid & tidak pernah melebihi batas window.
-        System prompt utama di indeks 0 TIDAK diubah & `Modelfile` TIDAK disentuh.
+            - Hanya menyertakan `system` jika `JIAN_SYSTEM_PROMPT` diisi & `USE_MODELFILE_SYSTEM=false`;
+              jika tidak, Ollama otomatis memakai `SYSTEM` dari `Modelfile`.
+            - Memori jangka panjang ringkas (opsional)
+            - Sliding window deque(maxlen=MAX_HISTORY_TURNS*2)
+            - Pesan user saat ini
         """
         history = [m for m in self.chat_history if m.get("role") in ("user", "assistant")]
-        messages: list[dict[str, str]] = [{"role": "system", "content": self.system_prompt}]
+        messages: list[dict[str, str]] = []
 
-        # Tahap 7: injeksi memori jangka panjang (ringkas) tepat sebelum deque sliding window
+        if self._has_custom_system():
+            messages.append({"role": "system", "content": self.system_prompt})
+
         memory_msg = self._memory_message(str(user_text or ""))
         if memory_msg is not None:
             messages.append(memory_msg)
@@ -754,13 +648,11 @@ class CharacterBrain:
         return messages
 
     def _select_model(self, images: Optional[list[str]]) -> str:
-        """Pilih model: `OLLAMA_VISION_MODEL` bila ada gambar & di-set, else `OLLAMA_MODEL`."""
         if images and self.vision_model:
             return self.vision_model
         return self.model
 
     def _memory_message(self, query: str) -> Optional[dict[str, str]]:
-        """Bangun pesan sistem ringkas dari memori jangka panjang (atau None)."""
         if self.memory is None:
             return None
         try:
@@ -786,7 +678,6 @@ class CharacterBrain:
         return {"role": "system", "content": content}
 
     def clear_history(self) -> None:
-        """Reset memori percakapan."""
         self.chat_history.clear()
         logger.info("Chat history dibersihkan.")
 
@@ -804,10 +695,6 @@ class CharacterBrain:
         language: str = "id",
         images: Optional[list[str]] = None,
     ) -> VTuberResponse:
-        """
-        Kirim pesan user ke Ollama dan kembalikan VTuberResponse bertag ekspresi.
-        `images` opsional: list base64 (Tahap 7 screen-awareness) -> param `images`.
-        """
         if not user_text.strip():
             logger.warning("chat() dipanggil dengan teks kosong.")
             return parse_tagged_response("[pikir] Hmm, kamu tadi mau ngomong sesuatu ya?")
@@ -829,7 +716,7 @@ class CharacterBrain:
 
         logger.debug(
             f"-> Ollama | model={self.model} | "
-            f"messages={len(messages)} (system=1, "
+            f"messages={len(messages)} (system={1 if self._has_custom_system() else 0}, "
             f"history={len(self.chat_history)}, current=1, maxlen={self.max_history})"
         )
 
@@ -888,19 +775,6 @@ class CharacterBrain:
         language: str = "id",
         images: Optional[list[str]] = None,
     ) -> AsyncIterator[SpeechSegment]:
-        """
-        Streaming Ollama (NDJSON `stream=True`) -> async generator `SpeechSegment`.
-
-        Token LLM disuapi ke `StreamingSegmentParser`; **kalimat pertama
-        dipancarkan segera begitu lengkap** (`. ! ? ~ \\n`) tanpa menunggu
-        seluruh paragraf selesai digenerate (Sentence-Level Streaming).
-        Tag `[emosi]` diekstrak & dibuang dari teks kalimat; emosi kanonik
-        diteruskan pada `SpeechSegment.emosi`. Riwayat sliding window
-        diperbarui di akhir stream (system prompt tetap di indeks 0).
-
-        Bila Ollama tidak merespons / error / kosong: `yield` respons fallback
-        Jian (tidak menulis history). Cek interupsi dilakukan di layer atas.
-        """
         if not user_text or not user_text.strip():
             logger.warning("chat_stream() dipanggil dengan teks kosong.")
             yield SpeechSegment(emosi="pikir", teks="Hmm, kamu tadi mau ngomong sesuatu ya?")
@@ -945,7 +819,7 @@ class CharacterBrain:
                     if isinstance(msg, dict):
                         piece = msg.get("content") or ""
                     if not piece:
-                        piece = obj.get("response") or ""   # kompatibilitas /api/generate
+                        piece = obj.get("response") or ""
                     if not piece:
                         continue
                     for seg in parser.feed(piece):
@@ -966,7 +840,6 @@ class CharacterBrain:
         except httpx.HTTPStatusError as e:
             logger.error(f"Ollama HTTP error {e.response.status_code}: {e.response.text[:200]}")
             if images:
-                # Tahap 7: model mungkin tidak mendukung gambar -> anggun, tidak crash
                 logger.warning("Model Ollama mungkin tidak mendukung input gambar (vision).")
                 yield SpeechSegment(
                     emosi="malu",
@@ -977,7 +850,6 @@ class CharacterBrain:
                 yield seg
             return
         except asyncio.CancelledError:
-            # Interupsi (barge-in / stop_speaking): hentikan aliran token seketika.
             logger.info("chat_stream dibatalkan (interupsi).")
             raise
         except Exception as e:
@@ -986,7 +858,6 @@ class CharacterBrain:
                 yield seg
             return
 
-        # Flush sisa kalimat
         for seg in parser.flush():
             emitted_any = True
             yield seg
@@ -1011,7 +882,6 @@ class CharacterBrain:
     # ------------------------------------------------------------------
 
     def chat_sync(self, user_text: str) -> VTuberResponse:
-        """Versi sinkron dari chat() menggunakan asyncio.run()."""
         return asyncio.run(self._chat_then_close(user_text))
 
     async def _chat_then_close(self, user_text: str) -> VTuberResponse:
@@ -1025,7 +895,6 @@ class CharacterBrain:
     # ------------------------------------------------------------------
 
     async def ping(self) -> bool:
-        """Cek apakah Ollama service bisa dijangkau."""
         try:
             client = self._get_client()
             resp = await client.get("/api/tags", timeout=5.0)
@@ -1034,7 +903,6 @@ class CharacterBrain:
             return False
 
     async def list_models(self) -> list[str]:
-        """Ambil daftar model yang tersedia di PC Server Ollama."""
         try:
             client = self._get_client()
             resp = await client.get("/api/tags", timeout=5.0)
@@ -1046,7 +914,6 @@ class CharacterBrain:
             return []
 
     def get_history_summary(self) -> str:
-        """Ringkasan sliding window history untuk debugging."""
         if not self.chat_history:
             return "History kosong."
         lines = [f"  History ({len(self.chat_history)} pesan, max {self.max_history}):"]
@@ -1060,7 +927,7 @@ class CharacterBrain:
 
     def __repr__(self) -> str:
         return (
-            f"CharacterBrain(persona='Jian', model={self.model!r}, "
+            f"CharacterBrain(model={self.model!r}, "
             f"base_url={self.base_url!r}, "
             f"history={len(self.chat_history)}/{self.max_history})"
         )

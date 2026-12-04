@@ -48,11 +48,13 @@ import argparse
 import asyncio
 import os
 import queue
+import re
 import sys
 import threading
 from pathlib import Path
 from typing import Optional
 
+import httpx
 from dotenv import load_dotenv
 from loguru import logger
 
@@ -96,6 +98,49 @@ STATUS_MUTED = "Mic Muted"
 NEUTRAL_EMOTION = "netral"
 
 # ---------------------------------------------------------------------------
+# Terjemahan Subtitle (Bahasa Jepang -> Bahasa Indonesia santai)
+# ---------------------------------------------------------------------------
+# Berjalan SECARA PARALEL dengan sintesis suara GPT-SoVITS tanpa menambah
+# jeda suara (latency): permintaan terjemahan TIDAK pernah memblokir
+# `voice.synthesize()` / `voice.play_audio()`.
+SUBTITLE_TRANSLATOR_OLLAMA = "ollama"
+DEFAULT_CHARACTER_NAME = "Jane"
+DEFAULT_OLLAMA_TRANSLATOR_MODEL = "jane-translator"
+DEFAULT_SUBTITLE_TRANSLATE_TIMEOUT = 4.0
+SUBTITLE_SOURCE_LANG = "ja"          # bahasa sumber subtitle (LLM -> TTS Jepang)
+SUBTITLE_TARGET_LANG = "id"          # bahasa target subtitle (Indonesia santai)
+
+# Nilai SUBTITLE_TRANSLATOR yang berarti "nonaktif" (subtitle asli ditampilkan).
+_SUBTITLE_TRANSLATOR_OFF = {"", "none", "off", "disabled", "false", "no", "0", "original", "raw", "ja", "japanese"}
+
+# Pemisah dual subtitle (SHOW_DUAL_SUBTITLE=true): asli + terjemahan.
+DUAL_SUBTITLE_SEPARATOR = "\n"
+
+# Kutipan pembungkus yang kadang ditambahkan model terjemahan.
+_RE_WRAP_QUOTES = re.compile(
+    "^[\\s\"'`「『\"\u201c\u201d\u2018\u2019\u300c\u300d\u300e\u300f]+"
+    "|[\\s\"'`」』\"\u201c\u201d\u2018\u2019\u300c\u300d\u300e\u300f]+$"
+)
+_RE_TRANSLATION_PREFIX = re.compile(
+    r"^\s*(?:terjemahan|translation|bahasa\s+indonesia|indonesian|id)\s*[:：\-]\s*",
+    re.IGNORECASE,
+)
+_RE_MARKDOWN_BOLD = re.compile(r"\*{1,2}([^*]+)\*{1,2}")
+_RE_EMOJI_SUBTITLE = re.compile(
+    "["
+    "\U00010000-\U0010ffff"
+    "\U0001F600-\U0001F64F"
+    "\U0001F300-\U0001F5FF"
+    "\U0001F680-\U0001F6FF"
+    "\U0001F1E0-\U0001F1FF"
+    "\u2600-\u26FF"
+    "\u2700-\u27BF"
+    "]+",
+    flags=re.UNICODE,
+)
+_RE_MULTI_SPACE_SUBTITLE = re.compile(r"[ \t\u00a0]{2,}")
+
+# ---------------------------------------------------------------------------
 # Helpers konfigurasi .env
 # ---------------------------------------------------------------------------
 
@@ -125,6 +170,23 @@ def _env_str_os(key: str, default: str) -> str:
     if raw is None or raw.strip() == "":
         return default
     return raw.strip()
+
+
+def _clean_translated_subtitle(text: str) -> str:
+    """
+    Bersihkan keluaran model terjemahan untuk ditampilkan sebagai subtitle:
+    buang tag ekspresi, Markdown, emoji, kutip pembungkus, awalan "Terjemahan:",
+    dan rapikan spasi. TIDAK menghapus isi dalam kurung.
+    """
+    cleaned = strip_emotion_tags(str(text or ""))
+    cleaned = _RE_MARKDOWN_BOLD.sub(r"\1", cleaned)
+    cleaned = cleaned.replace("**", "").replace("__", "")
+    cleaned = _RE_EMOJI_SUBTITLE.sub("", cleaned)
+    cleaned = _RE_TRANSLATION_PREFIX.sub("", cleaned)
+    cleaned = _RE_WRAP_QUOTES.sub("", cleaned).strip()
+    cleaned = _RE_MULTI_SPACE_SUBTITLE.sub(" ", cleaned)
+    cleaned = re.sub(r"\s*\n\s*", " ", cleaned).strip()
+    return cleaned
 
 
 def check_python_version() -> None:
@@ -262,6 +324,28 @@ class VTuberAssistant:
         # ---- Konfigurasi ----
         self.max_history_turns = self.brain.max_history_turns
         self.stt_language = _env_str_os("STT_LANGUAGE", "id")
+
+        # ---- Nama karakter (label pembicara subtitle) ----
+        self.character_name = _env_str_os("CHARACTER_NAME", DEFAULT_CHARACTER_NAME)
+
+        # ---- Terjemahan subtitle Jepang -> Bahasa Indonesia santai (paralel TTS) ----
+        # SUBTITLE_TRANSLATOR=ollama -> terjemahan via server Ollama (model OLLAMA_TRANSLATOR_MODEL).
+        # Nilai lain ("none"/"off"/kosong) -> nonaktifkan; subtitle asli tampil.
+        self.subtitle_translator = _env_str_os("SUBTITLE_TRANSLATOR", SUBTITLE_TRANSLATOR_OLLAMA).lower()
+        self.ollama_translator_model = _env_str_os("OLLAMA_TRANSLATOR_MODEL", DEFAULT_OLLAMA_TRANSLATOR_MODEL)
+        self.subtitle_translate_timeout = max(
+            0.1, _env_float("SUBTITLE_TRANSLATE_TIMEOUT", DEFAULT_SUBTITLE_TRANSLATE_TIMEOUT)
+        )
+        self.show_dual_subtitle = _env_bool("SHOW_DUAL_SUBTITLE", False)
+        # Server Ollama untuk terjemahan subtitle (default: server LLM utama OLLAMA_BASE_URL).
+        self.ollama_translator_base_url = _env_str_os(
+            "OLLAMA_TRANSLATOR_BASE_URL",
+            _env_str_os("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
+        ).rstrip("/")
+
+        self._translator_client: Optional[httpx.AsyncClient] = None
+        self._subtitle_tasks: set[asyncio.Task] = set()
+        self._subtitle_generation: int = 0
         # Voice barge-in opsional (.env)
         self.enable_voice_barge_in = _env_bool("ENABLE_VOICE_BARGE_IN", False) or _env_bool("BARGE_IN", False)
         self.barge_in_energy_threshold = _env_float("BARGE_IN_ENERGY_THRESHOLD", 0.02)
@@ -414,6 +498,9 @@ class VTuberAssistant:
         # 2) Hentikan aliran token LLM + producer/consumer task
         self._cancel_producer()
 
+        # 2b) Batalkan terjemahan subtitle yang masih berjalan
+        self._cancel_subtitle_tasks()
+
         # 3) Kosongkan antrean kalimat TTS/RVC
         self._drain_sentence_queue()
 
@@ -440,6 +527,7 @@ class VTuberAssistant:
         self._listen_stop_event.set()
         self.interrupt_event.set()
         self.stop_speaking()
+        self._cancel_subtitle_tasks()
         if self._barge_in is not None:
             self._barge_in.stop()
 
@@ -559,7 +647,7 @@ class VTuberAssistant:
         """Muat model Voice, STT, dan cek koneksi Ollama."""
         self.avatar.set_status(STATUS_LOADING)
         self.avatar.set_emotion("pikir")
-        self.avatar.show_subtitle("Jian", "Bentar ya, aku lagi nyiapin suara dan telingaku dulu...")
+        self.avatar.show_subtitle(self._speaker_name(), "Bentar ya, aku lagi nyiapin suara dan telingaku dulu...")
 
         # 1. Voice Pipeline (GPT-SoVITS / VOICEVOX / Piper + RVC ONNX)
         try:
@@ -583,7 +671,7 @@ class VTuberAssistant:
                 self.avatar.set_emotion("kaget")
                 self.avatar.set_status("Error STT")
                 self.avatar.show_subtitle(
-                    "Jian", "Aduh, modul telinga STT gagal dimuat. Cek log terminal ya!"
+                    self._speaker_name(), "Aduh, modul telinga STT gagal dimuat. Cek log terminal ya!"
                 )
                 return False
 
@@ -599,7 +687,7 @@ class VTuberAssistant:
 
         self.avatar.set_emotion("sapa")
         self.avatar.set_status(STATUS_READY)
-        self.avatar.show_subtitle("Jian", "Halo! Aku Jian, siap nemenin kamu ngobrol hari ini~")
+        self.avatar.show_subtitle(self._speaker_name(), "Halo! Aku Jian, siap nemenin kamu ngobrol hari ini~")
         return True
 
     # ------------------------------------------------------------------
@@ -692,6 +780,9 @@ class VTuberAssistant:
             self._sentence_queue = None
             self._speaking_flag.clear()
             self.avatar.set_mouth_open(0.0)
+            # Suara (GPT-SoVITS) sudah selesai; baru sekarang tunggu subtitle
+            # terjemahan selesai. Tidak menambah jeda suara (sudah di luar jalur audio).
+            await self._drain_subtitle_tasks()
 
         # Status setelah selesai / diinterupsi
         if self.interrupt_event.is_set():
@@ -717,6 +808,223 @@ class VTuberAssistant:
             logger.warning(f"Vision capture error: {e}; lanjut tanpa gambar.")
             return None
 
+    # ------------------------------------------------------------------
+    # Terjemahan Subtitle (Jepang -> Bahasa Indonesia santai) — paralel TTS
+    # ------------------------------------------------------------------
+
+    def _speaker_name(self) -> str:
+        """Nama pembicara untuk subtitle (CHARACTER_NAME; fallback nama karakter)."""
+        name = getattr(self, "character_name", None)
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+        return "Jian"
+
+    def _next_subtitle_generation(self) -> int:
+        gen = int(getattr(self, "_subtitle_generation", 0) or 0) + 1
+        self._subtitle_generation = gen
+        return gen
+
+    def _subtitle_translation_enabled(self) -> bool:
+        """Terjemahan subtitle aktif hanya bila SUBTITLE_TRANSLATOR=ollama."""
+        raw = getattr(self, "subtitle_translator", None)
+        if raw is None or str(raw).strip() == "":
+            raw = _env_str_os("SUBTITLE_TRANSLATOR", SUBTITLE_TRANSLATOR_OLLAMA)
+        value = str(raw).strip().lower()
+        if value in _SUBTITLE_TRANSLATOR_OFF:
+            return False
+        return value == SUBTITLE_TRANSLATOR_OLLAMA
+
+    def _subtitle_translator_model(self) -> str:
+        model = getattr(self, "ollama_translator_model", None)
+        if isinstance(model, str) and model.strip():
+            return model.strip()
+        return _env_str_os("OLLAMA_TRANSLATOR_MODEL", DEFAULT_OLLAMA_TRANSLATOR_MODEL)
+
+    def _subtitle_translate_timeout(self) -> float:
+        raw = getattr(self, "subtitle_translate_timeout", None)
+        if raw is None:
+            raw = _env_float("SUBTITLE_TRANSLATE_TIMEOUT", DEFAULT_SUBTITLE_TRANSLATE_TIMEOUT)
+        try:
+            return max(0.1, float(raw))
+        except (ValueError, TypeError):
+            return DEFAULT_SUBTITLE_TRANSLATE_TIMEOUT
+
+    def _show_dual_subtitle(self) -> bool:
+        raw = getattr(self, "show_dual_subtitle", None)
+        if raw is None:
+            return _env_bool("SHOW_DUAL_SUBTITLE", False)
+        if isinstance(raw, str):
+            return raw.strip().lower() in ("1", "true", "yes", "on")
+        return bool(raw)
+
+    def _ollama_translator_base_url(self) -> str:
+        base = getattr(self, "ollama_translator_base_url", None)
+        if isinstance(base, str) and base.strip():
+            return base.strip().rstrip("/")
+        brain_url = getattr(self.brain, "base_url", None)
+        if isinstance(brain_url, str) and brain_url.strip() and "://" in brain_url:
+            return brain_url.strip().rstrip("/")
+        return _env_str_os("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+
+    def _get_translator_client(self, timeout: float) -> httpx.AsyncClient:
+        """HTTP client khusus terjemahan subtitle (server Ollama)."""
+        client = getattr(self, "_translator_client", None)
+        if client is None or client.is_closed:
+            client = httpx.AsyncClient(
+                base_url=self._ollama_translator_base_url(),
+                timeout=httpx.Timeout(timeout, connect=min(timeout, 5.0)),
+                headers={"Content-Type": "application/json"},
+            )
+            self._translator_client = client
+        return client
+
+    async def _request_ollama_translation(self, source: str, timeout: float) -> Optional[str]:
+        """
+        POST Ollama `/api/chat` (stream=False) ke model terjemahan `jane-translator`.
+        Kembalikan teks terjemahan mentah, atau None bila respons tak terduga.
+        """
+        payload = {
+            "model": self._subtitle_translator_model(),
+            "messages": [
+                {"role": "user", "content": source},
+            ],
+            "stream": False,
+            # Ringkas & deterministik; prompt penerjemahan ada di Modelfile `jane-translator`.
+            "options": {"temperature": 0.4, "num_predict": 160, "num_ctx": 512},
+        }
+        client = self._get_translator_client(timeout)
+        resp = await client.post("/api/chat", json=payload, timeout=timeout)
+        resp.raise_for_status()
+        data = resp.json()
+        message = data.get("message") or {}
+        content = message.get("content")
+        if content is None:
+            content = data.get("response") or data.get("content")
+        if content is None:
+            return None
+        return str(content)
+
+    async def _translate_subtitle_text(self, text: str, timeout: Optional[float] = None) -> str:
+        """
+        Terjemahkan subtitle Jepang -> Bahasa Indonesia santai via server Ollama.
+
+        - Dibungkus `asyncio.wait_for(timeout=SUBTITLE_TRANSLATE_TIMEOUT)`.
+        - GAGAL/timeout/server mati/model kosong -> KEMBALIKAN TEKS ASLI (fallback).
+        - `asyncio.CancelledError` diteruskan (interupsi).
+        """
+        source = (text or "").strip()
+        if not source:
+            return source
+        if timeout is None:
+            timeout = self._subtitle_translate_timeout()
+        try:
+            timeout = max(0.1, float(timeout))
+        except (ValueError, TypeError):
+            timeout = DEFAULT_SUBTITLE_TRANSLATE_TIMEOUT
+
+        try:
+            raw = await asyncio.wait_for(
+                self._request_ollama_translation(source, timeout),
+                timeout=timeout,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.debug(
+                f"Terjemahan subtitle gagal/timeout ({timeout:.2f}s): {e}; pakai teks asli."
+            )
+            return source
+
+        if raw is None:
+            return source
+        translated = _clean_translated_subtitle(raw)
+        if not translated:
+            return source
+        return translated
+
+    def _compose_subtitle_text(self, original: str, translated: Optional[str]) -> str:
+        """Susun teks subtitle akhir (single: terjemahan; dual: asli + terjemahan)."""
+        original = (original or "").strip()
+        translated = (translated or "").strip()
+        if not translated or translated == original:
+            return original
+        if self._show_dual_subtitle():
+            return f"{original}{DUAL_SUBTITLE_SEPARATOR}{translated}"
+        return translated
+
+    async def _apply_translated_subtitle(self, speaker: str, original: str, generation: int) -> None:
+        """Task latar: terjemahkan lalu perbarui subtitle; tidak menyentuh jalur suara."""
+        try:
+            translated = await self._translate_subtitle_text(original)
+            # Abaikan hasil usang (kalimat baru sudah tampil).
+            if generation != int(getattr(self, "_subtitle_generation", 0) or 0):
+                return
+            # Jangan reset ekspresi/suara; hanya perbarui teks subtitle.
+            self.avatar.show_subtitle(speaker, self._compose_subtitle_text(original, translated))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # pragma: no cover - subtitle tidak boleh merusak pipeline
+            logger.debug(f"Pembaruan subtitle terjemahan error: {e}")
+
+    def _schedule_subtitle_translation(self, speaker: str, original: str, generation: int) -> None:
+        """Jalankan terjemahan subtitle sebagai asyncio task paralel (fire-and-forget)."""
+        try:
+            task = asyncio.create_task(self._apply_translated_subtitle(speaker, original, generation))
+        except RuntimeError as e:  # tidak ada event loop berjalan
+            logger.debug(f"Terjemahan subtitle tidak dijadwalkan: {e}")
+            return
+        tasks = getattr(self, "_subtitle_tasks", None)
+        if tasks is None:
+            tasks = set()
+            self._subtitle_tasks = tasks
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        # Swallow exception (kalau ada) agar tidak "Task exception was never retrieved".
+        task.add_done_callback(self._swallow_task_exception)
+
+    @staticmethod
+    def _swallow_task_exception(task: "asyncio.Task") -> None:
+        if task.cancelled():
+            return
+        try:
+            task.exception()
+        except Exception:
+            pass
+
+    async def _drain_subtitle_tasks(self) -> None:
+        """Tunggu selesai task terjemahan subtitle yang masih jalan (setelah suara selesai)."""
+        tasks = [t for t in list(getattr(self, "_subtitle_tasks", set()) or set()) if not t.done()]
+        if not tasks:
+            return
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _cancel_subtitle_tasks(self) -> None:
+        """Batalkan semua task terjemahan subtitle yang masih jalan (interupsi/berhenti)."""
+        tasks = list(getattr(self, "_subtitle_tasks", set()) or set())
+        if not tasks:
+            return
+        loop = getattr(self, "_loop", None)
+        for task in tasks:
+            if task.done():
+                continue
+            try:
+                if loop is not None and loop.is_running():
+                    loop.call_soon_threadsafe(task.cancel)
+                else:
+                    task.cancel()
+            except RuntimeError:
+                pass
+
+    async def _close_translator_client(self) -> None:
+        """Tutup HTTP client terjemahan subtitle saat shutdown."""
+        client = getattr(self, "_translator_client", None)
+        self._translator_client = None
+        if client is not None and not client.is_closed:
+            try:
+                await client.aclose()
+            except Exception as e:
+                logger.debug(f"Tutup translator client warning: {e}")
+
     async def _speak_segment(self, seg: SpeechSegment, sentence_queue: queue.Queue) -> None:
         """Sintesis (Piper + RVC) + playback + subtitle + emosi + RMS lip-sync satu kalimat."""
         if self.interrupt_event.is_set() or self._app_stop_event.is_set():
@@ -728,7 +1036,23 @@ class VTuberAssistant:
         if emotion not in VALID_EMOTIONS:
             emotion = NEUTRAL_EMOTION
         self.avatar.set_emotion(emotion)
-        self.avatar.show_subtitle("Jian", clean_text)
+
+        speaker = self._speaker_name()
+        # Generasi subtitle: cegah pembaruan terjemahan usang menimpa kalimat terbaru.
+        subtitle_gen = self._next_subtitle_generation()
+
+        # Subtitle asli (Jepang) tampil SEGERA sebagai fallback; tidak menunggu terjemahan.
+        if clean_text:
+            self.avatar.show_subtitle(speaker, clean_text)
+
+        # ---------------------------------------------------------------
+        # Terjemahan subtitle (Jepang -> Bahasa Indonesia santai) SECARA
+        # PARALEL dengan sintesis suara GPT-SoVITS. Task terjemahan TIDAK
+        # di-await di jalur suara -> TIDAK menambah jeda suara (latency).
+        # Suara TTS tetap memakai teks ASLI Jepang, bukan hasil terjemahan.
+        # ---------------------------------------------------------------
+        if clean_text and self._subtitle_translation_enabled():
+            self._schedule_subtitle_translation(speaker, clean_text, subtitle_gen)
 
         # Status bicara
         if not self.interrupt_event.is_set():
@@ -869,6 +1193,8 @@ class VTuberAssistant:
 
                 await self._process_user_turn(user_text)
         finally:
+            self._cancel_subtitle_tasks()
+            await self._close_translator_client()
             await self.brain.close()
             try:
                 self.voice.stop()
@@ -918,7 +1244,7 @@ class VTuberAssistant:
 
         # 2) Status awal Mini-HUD
         self.avatar.set_status(STATUS_LOADING)
-        self.avatar.show_subtitle("Jian", "Memuat model...")
+        self.avatar.show_subtitle(self._speaker_name(), "Memuat model...")
 
         try:
             # 3) GUI loop harus berjalan agar halaman siap; pywebview `start`

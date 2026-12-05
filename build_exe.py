@@ -300,6 +300,10 @@ def build_pyinstaller_args(web_src: Path) -> list[str]:
         # Tahap 7
         "pystray", "pystray.icon", "PIL", "PIL.Image", "PIL.ImageDraw", "PIL.ImageGrab",
         "mss", "sqlite3",
+        # Hybrid LLM: Google AI Studio (google-genai)
+        "google",
+        "google.genai",
+        "google.genai.types",
     ):
         args += ["--hidden-import", hidden]
 

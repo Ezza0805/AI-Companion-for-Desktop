@@ -47,6 +47,7 @@ librosa>=0.10.2               # test_stage1_env memeriksa (opsional); core.voice
 # Ollama harus sudah berjalan sebagai service lokal: https://ollama.com/
 httpx>=0.27.0                 # async HTTP client untuk Ollama REST API
 pydantic>=2.7.0               # validasi JSON output terstruktur dari LLM
+google-genai>=1.0.0           # Hybrid LLM: Google AI Studio (Gemini) primary + Ollama fallback
 
 # --- TTS & Voice Conversion (core/voice.py) ---
 # Backend TTS: gpt-sovits (HTTP server :9880) | voicevox (HTTP :50021) | piper.

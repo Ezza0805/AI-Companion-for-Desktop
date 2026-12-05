@@ -1073,21 +1073,13 @@ class CharacterBrain:
         self._append_history(user_text, raw_text)
 
     def _build_gemini_config(self):
-        base_kwargs = {
-            "system_instruction": self.gemini_system_prompt,
-            "temperature": 0.8,
-            "top_p": 0.9,
-            "max_output_tokens": 240,
-            "safety_settings": _gemini_safety_settings(),
-        }
-        base = _genai_types.GenerateContentConfig(**base_kwargs)
-        try:
-            return _genai_types.GenerateContentConfig(
-                **base_kwargs,
-                thinking_config=_genai_types.ThinkingConfig(thinking_budget=0),
-            )
-        except Exception:  # noqa: BLE001
-            return base
+        return _genai_types.GenerateContentConfig(
+            system_instruction=self.gemini_system_prompt,
+            temperature=0.8,
+            top_p=0.9,
+            max_output_tokens=512,
+            safety_settings=_gemini_safety_settings(),
+        )
 
     def _build_gemini_contents(self, user_text: str) -> list[dict]:
         contents: list[dict] = []

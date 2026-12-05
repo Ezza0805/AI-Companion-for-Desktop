@@ -556,14 +556,43 @@ class AnimeVoicePipeline:
         """
         Sintesis ucapan via HTTP POST UTF-8 ke `{GPT_SOVITS_URL}/tts` (in-memory WAV).
         """
+        import tempfile
+
         ref_audio = _resolve_path(self.gpt_sovits_ref_audio)
+        target_ref_path = ref_audio
+        prompt_text = self.gpt_sovits_ref_text.strip()
+
+        # Jika prompt_text lebih dari 1 kalimat, ambil kalimat pertama saja & buat potongan sementara di TEMP
+        if "？" in prompt_text and not prompt_text.endswith("？"):
+            first_sentence = prompt_text.split("？", 1)[0] + "？"
+            tmp_ref = Path(tempfile.gettempdir()) / "jane_ref_clip_3s.wav"
+            try:
+                if not tmp_ref.is_file() or tmp_ref.stat().st_mtime < ref_audio.stat().st_mtime:
+                    with wave.open(str(ref_audio), "rb") as wf_in:
+                        params = wf_in.getparams()
+                        frames = wf_in.readframes(int(params.framerate * 3.2))
+                    with wave.open(str(tmp_ref), "wb") as wf_out:
+                        wf_out.setparams(params)
+                        wf_out.writeframes(frames)
+                target_ref_path = tmp_ref
+                prompt_text = first_sentence
+            except Exception as e:
+                logger.warning(f"Gagal buat klip referensi sementara, pakai file penuh: {e}")
+
+        clean_text = text.strip()
+        if clean_text and clean_text[-1] not in ("。", "！", "？", ".", "!", "?"):
+            clean_text += "。"
+
         payload = {
-            "text": text.strip(),
+            "text": clean_text,
             "text_lang": self.gpt_sovits_text_lang,
-            "ref_audio_path": str(ref_audio),
-            "prompt_text": self.gpt_sovits_ref_text,
+            "ref_audio_path": str(target_ref_path),
+            "prompt_text": prompt_text,
             "prompt_lang": self.gpt_sovits_ref_lang,
-            "text_split_method": "cut0",
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 0.8,
+            "temperature": 0.7,
             "speed_factor": float(self.gpt_sovits_speed),
             "media_type": "wav",
             "streaming_mode": False,

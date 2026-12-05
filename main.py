@@ -902,6 +902,7 @@ class VTuberAssistant:
             content = data.get("response") or data.get("content")
         if content is None:
             return None
+        logger.info(f"[OLLAMA-TRANSLATOR RAW] {content!r}")
         return str(content)
 
     async def _translate_subtitle_text(self, text: str, timeout: Optional[float] = None) -> str:

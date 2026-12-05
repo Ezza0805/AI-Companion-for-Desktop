@@ -250,6 +250,24 @@ class AvatarController:
 
         self.set_mouth_open(normalized)
 
+    def set_cursor_target(self, x: float, y: float) -> None:
+        """
+        Kirim target kursor ternormalisasi (`[-1.0, 1.0]`, `+Y` mengarah ke atas)
+        ke JavaScript `window.setCursorTarget(x, y)` untuk pelacakan mata/kepala.
+
+        Nilai di-*clamp*; nilai tak valid -> 0.0. Interpolasi halus dilakukan
+        sisi JS (lerp ~0.15/frame). Thread-safe; aman dipanggil ~25 FPS.
+        """
+        try:
+            nx = max(-1.0, min(1.0, float(x)))
+        except (TypeError, ValueError):
+            nx = 0.0
+        try:
+            ny = max(-1.0, min(1.0, float(y)))
+        except (TypeError, ValueError):
+            ny = 0.0
+        self._eval_js(f"window.setCursorTarget && window.setCursorTarget({nx:.4f}, {ny:.4f});")
+
     def set_lip_sync(self, rms_value: float, *, gain: float = 1.0) -> None:
         """
         Sinkronisasi bibir (lip-sync) dari nilai RMS audio.

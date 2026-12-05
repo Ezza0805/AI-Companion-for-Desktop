@@ -251,9 +251,49 @@ def check_stt_packages():
 # ─────────────────────────────────────────────
 
 def check_llm_packages():
-    section("6. Paket LLM (Ollama HTTP Client)")
+    section("6. Paket LLM (Hybrid: Google AI Studio & Ollama)")
     check_package("httpx",   "httpx",   "critical")
     check_package("pydantic", "pydantic", "critical")
+    check_package("google.genai", "google-genai", "optional")
+
+def check_gemini_service():
+    """Cek ketersediaan SDK google-genai, GEMINI_API_KEY, dan akses model di Google AI Studio."""
+    import os
+
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(override=False)
+    except ImportError:
+        pass
+
+    provider = os.environ.get("LLM_PROVIDER", "hybrid").strip().lower()
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    gemini_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite").strip() or "gemini-2.5-flash-lite"
+
+    result(INFO, f"Mode LLM aktif: {provider}")
+
+    if not api_key:
+        if provider == "ollama":
+            result(INFO, "GEMINI_API_KEY kosong (mode 'ollama' aktif, pengecekan dilewati).")
+        else:
+            result(WARN, "GEMINI_API_KEY belum diisi di .env — sistem akan fallback ke Ollama lokal.")
+        return
+
+    try:
+        from google import genai
+    except ImportError:
+        result(WARN, "google-genai belum terinstall — jalankan: pip install google-genai")
+        return
+
+    try:
+        client = genai.Client(api_key=api_key)
+        model_info = client.models.get(model=gemini_model)
+        display_name = getattr(model_info, "display_name", None) or gemini_model
+        result(PASS, f"Gemini API UP — terhubung ke {display_name} ({gemini_model})")
+    except Exception as e:
+        result(WARN, f"Gagal terhubung ke Gemini API ({gemini_model}): {e}")
+        if provider == "hybrid":
+            result(INFO, "  Mode 'hybrid' aktif — percakapan akan otomatis fallback ke Ollama lokal.")
 
 
 def check_ollama_service():
@@ -420,6 +460,7 @@ if __name__ == "__main__":
     check_gpu()
     check_stt_packages()
     check_llm_packages()
+    check_gemini_service()
     check_ollama_service()
     check_tts_packages()
     check_ui_packages()

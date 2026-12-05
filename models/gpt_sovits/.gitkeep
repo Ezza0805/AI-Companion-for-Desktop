@@ -1,0 +1,2 @@
+# Letakkan model & audio referensi GPT-SoVITS di folder ini (mis. jane_doe_ref.wav).
+# File bobot (.ckpt, .pth) dan audio (.wav) dikecualikan dari Git oleh .gitignore.

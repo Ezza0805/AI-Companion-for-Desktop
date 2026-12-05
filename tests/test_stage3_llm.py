@@ -1,12 +1,12 @@
 """
-tests/test_stage3_llm.py — Uji Mandiri Tahap 3: LLM (Jian / CharacterBrain)
+tests/test_stage3_llm.py — Uji Mandiri Tahap 3: LLM (Hybrid Gemini + Ollama)
 ============================================================================
 Jalankan:
     python tests/test_stage3_llm.py
 
 Menu:
     1. Uji Otomatis 5 Skenario & Latensi (Tag [emosi] per kalimat)
-    2. Mode Chat Interaktif (Teks) dengan Jian
+    2. Mode Chat Interaktif (Teks)
     0. Keluar
 """
 
@@ -23,7 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from dotenv import load_dotenv
-load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
+load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=True)
 
 from loguru import logger
 logger.remove()
@@ -71,23 +71,36 @@ def get_ram_mb() -> float:
 
 
 def check_dependencies() -> bool:
-    missing = []
-    for pkg, name in [
+    provider = os.environ.get("LLM_PROVIDER", "hybrid").strip().lower()
+    packages = [
         ("httpx", "httpx"),
         ("pydantic", "pydantic"),
         ("dotenv", "python-dotenv"),
         ("loguru", "loguru"),
-    ]:
+    ]
+    if provider in ("hybrid", "gemini"):
+        packages.append(("google.genai", "google-genai"))
+
+    missing = []
+    for pkg, name in packages:
         try:
             __import__(pkg)
         except ImportError:
             missing.append(name)
+
     if missing:
         print("\n[FAIL] Dependensi berikut belum terinstall di .venv:")
         for m in missing:
             print(f"       pip install {m}")
         return False
     return True
+
+
+def _format_segment_text(raw_text: str) -> str:
+    if "||" in raw_text:
+        jp, indo = raw_text.split("||", 1)
+        return f"{jp.strip()}  →  {indo.strip()}"
+    return raw_text.strip()
 
 
 def print_response_box(
@@ -102,33 +115,82 @@ def print_response_box(
     print(f"  ├{SEP[1:]}")
     for idx, seg in enumerate(response.segments, start=1):
         icon = EMOSI_ICON.get(seg.emosi, "❓")
-        print(f"  │ [{idx}] {icon} [{seg.emosi}] {seg.teks}")
+        formatted = _format_segment_text(seg.teks)
+        print(f"  │ [{idx}] {icon} [{seg.emosi}] {formatted}")
     print(f"  ├{SEP[1:]}")
     print(f"  │ ⏱  Latensi : {latency_ms:.0f} ms | Segmen: {len(response.segments)}")
     print(f"  └{SEP[1:]}")
 
 
 async def preflight_check(brain) -> bool:
+    provider = getattr(brain, "provider", os.environ.get("LLM_PROVIDER", "hybrid")).strip().lower()
+    api_key = getattr(brain, "gemini_api_key", os.environ.get("GEMINI_API_KEY", "")).strip()
+    gemini_model = getattr(brain, "gemini_model", os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")).strip()
+    gemini_timeout = getattr(brain, "gemini_timeout", os.environ.get("GEMINI_TIMEOUT", "8.0"))
+    ollama_url = getattr(brain, "base_url", os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434"))
+    ollama_model = getattr(brain, "model", os.environ.get("OLLAMA_MODEL", "jane-doe-jp"))
+
     print(f"\n  Konfigurasi:")
-    print(f"    OLLAMA_BASE_URL : {brain.base_url}")
-    print(f"    OLLAMA_MODEL    : {brain.model}")
-    print(f"    LLM_TIMEOUT     : {brain.timeout}s")
+    print(f"    LLM_PROVIDER    : {provider}")
+    if provider in ("hybrid", "gemini"):
+        masked_key = f"{api_key[:6]}...{api_key[-4:]}" if len(api_key) > 10 else ("(terisi)" if api_key else "(KOSONG)")
+        print(f"    GEMINI_MODEL    : {gemini_model} (timeout {gemini_timeout}s)")
+        print(f"    GEMINI_API_KEY  : {masked_key}")
+    if provider in ("hybrid", "ollama"):
+        print(f"    OLLAMA_BASE_URL : {ollama_url}")
+        print(f"    OLLAMA_MODEL    : {ollama_model}")
     print(f"    MAX_HISTORY     : {brain.max_history} pesan")
 
-    print(f"\n  Mengecek koneksi ke Ollama...")
-    is_up = await brain.ping()
-    if not is_up:
-        print(f"\n  ❌ [FAIL] Ollama tidak dapat dijangkau di {brain.base_url}")
-        print(f"     Jalankan 'ollama serve' di PC Server dan cek OLLAMA_BASE_URL di .env")
-        return False
+    gemini_ok = False
+    ollama_ok = False
 
-    print("  ✅ Ollama service UP")
-    models = await brain.list_models()
-    if models:
-        print(f"  📦 Model tersedia ({len(models)}):")
-        for m in models:
-            marker = " ← AKAN DIGUNAKAN" if brain.model in m else ""
-            print(f"     - {m}{marker}")
+    # 1. Cek Gemini jika mode hybrid / gemini
+    if provider in ("hybrid", "gemini"):
+        print(f"\n  Mengecek koneksi ke Google AI Studio ({gemini_model})...")
+        if not api_key:
+            print("  ⚠️  GEMINI_API_KEY belum diisi di .env")
+        else:
+            try:
+                from google import genai
+                client = genai.Client(api_key=api_key)
+                await asyncio.to_thread(client.models.get, model=gemini_model)
+                gemini_ok = True
+                print(f"  ✅ Gemini API UP ({gemini_model})")
+            except Exception as e:
+                print(f"  ⚠️  Gemini API gagal dijangkau: {e}")
+
+    # 2. Cek Ollama jika mode hybrid / ollama
+    if provider in ("hybrid", "ollama"):
+        print(f"\n  Mengecek koneksi ke Ollama ({ollama_url})...")
+        try:
+            ollama_ok = await brain.ping()
+        except Exception:
+            ollama_ok = False
+
+        if ollama_ok:
+            print("  ✅ Ollama service UP")
+            models = await brain.list_models()
+            if models:
+                print(f"  📦 Model tersedia ({len(models)}):")
+                for m in models:
+                    marker = " ← FALLBACK/LOKAL" if ollama_model in m else ""
+                    print(f"     - {m}{marker}")
+        else:
+            if provider == "hybrid" and gemini_ok:
+                print("  ⚠️  Ollama offline — lanjut pengujian menggunakan Gemini (tanpa fallback lokal).")
+            else:
+                print(f"  ❌ Ollama tidak dapat dijangkau di {ollama_url}")
+
+    # 3. Validasi akhir sesuai provider aktif
+    if provider == "gemini" and not gemini_ok:
+        print("\n  ❌ [FAIL] Mode 'gemini' aktif tetapi Gemini API gagal terhubung.")
+        return False
+    if provider == "ollama" and not ollama_ok:
+        print("\n  ❌ [FAIL] Mode 'ollama' aktif tetapi Ollama lokal tidak berjalan.")
+        return False
+    if provider == "hybrid" and not (gemini_ok or ollama_ok):
+        print("\n  ❌ [FAIL] Baik Gemini API maupun Ollama lokal tidak dapat dijangkau.")
+        return False
 
     return True
 
@@ -136,7 +198,7 @@ async def preflight_check(brain) -> bool:
 SCENARIOS = [
     {
         "id": "1 — Sapaan Santai",
-        "prompt": "Halo Jian, lagi ngapain?",
+        "prompt": "Halo, lagi ngapain nih?",
         "note": "Ekspektasi: tag [sapa]/[senang]/[melet], santai dan akrab.",
     },
     {
@@ -156,7 +218,7 @@ SCENARIOS = [
     },
     {
         "id": "5 — Pujian Balik",
-        "prompt": "Jian lucu banget deh kalau lagi semangat kayak gini!",
+        "prompt": "Kamu lucu banget deh kalau lagi semangat kayak gini!",
         "note": "Ekspektasi: [malu]/[cinta]/[senang], bebas *...* dan emoji.",
     },
 ]
@@ -165,7 +227,7 @@ SCENARIOS = [
 async def run_auto_test() -> None:
     from core.llm import CharacterBrain
 
-    print_header("OPSI 1 — Uji Otomatis 5 Skenario Jian & Latensi")
+    print_header("OPSI 1 — Uji Otomatis 5 Skenario & Latensi")
     brain = CharacterBrain()
 
     if not await preflight_check(brain):
@@ -200,7 +262,7 @@ async def run_auto_test() -> None:
     await brain.close()
 
     print(f"\n{SEP2}")
-    print("  📊 RINGKASAN 5 SKENARIO JIAN")
+    print("  📊 RINGKASAN 5 SKENARIO")
     print(SEP2)
     for r in results:
         icon = EMOSI_ICON.get(r["emosi"], "❓")
@@ -212,20 +274,22 @@ async def run_auto_test() -> None:
     latencies = [r["latency_ms"] for r in results]
     ram_after = get_ram_mb()
     print(f"\n  Latensi rata-rata : {sum(latencies)/len(latencies):.0f} ms")
-    print(f"  RAM proses        : {ram_after:.1f} MB (delta: +{ram_after - ram_before:.1f} MB)")
+    if ram_after >= 0:
+        print(f"  RAM proses        : {ram_after:.1f} MB (delta: +{ram_after - ram_before:.1f} MB)")
 
 
 async def run_interactive_chat() -> None:
     from core.llm import CharacterBrain
 
-    print_header("OPSI 2 — Mode Chat Interaktif dengan Jian")
+    print_header("OPSI 2 — Mode Chat Interaktif")
     brain = CharacterBrain()
 
     if not await preflight_check(brain):
         await brain.close()
         return
 
-    print("\n  💬 Mulai ngobrol dengan Jian! (ketik 'keluar' untuk berhenti, 'reset' untuk hapus history)\n")
+    char_name = os.environ.get("CHARACTER_NAME", "Jane").strip() or "Jane"
+    print(f"\n  💬 Mulai ngobrol dengan {char_name}! (ketik 'keluar' untuk berhenti, 'reset' untuk hapus history)\n")
     turn = 0
     while True:
         try:
@@ -237,7 +301,7 @@ async def run_interactive_chat() -> None:
         if not user_input:
             continue
         if user_input.lower() in ("keluar", "exit", "quit", "q"):
-            print("\n  Jian: [sapa] Dadah! Nanti ngobrol lagi ya!")
+            print(f"\n  {char_name}: [sapa] Dadah! Nanti ngobrol lagi ya!")
             break
         if user_input.lower() == "reset":
             brain.clear_history()
@@ -249,10 +313,11 @@ async def run_interactive_chat() -> None:
         response = await brain.chat(user_input)
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
-        print("  Jian:")
+        print(f"  {char_name}:")
         for seg in response.segments:
             icon = EMOSI_ICON.get(seg.emosi, "❓")
-            print(f"    {icon} [{seg.emosi}] {seg.teks}")
+            formatted = _format_segment_text(seg.teks)
+            print(f"    {icon} [{seg.emosi}] {formatted}")
         print(f"  {'─'*55}  ⏱ {latency_ms:.0f}ms | history: {len(brain.chat_history)}/{brain.max_history}\n")
         turn += 1
 
@@ -262,7 +327,7 @@ async def run_interactive_chat() -> None:
 async def main_async() -> None:
     print()
     print(SEP2)
-    print("  2D VTuber AI Assistant — Uji Mandiri Tahap 3: LLM (Jian)")
+    print("  2D VTuber AI Assistant — Uji Mandiri Tahap 3: LLM")
     print(f"  Project root: {PROJECT_ROOT}")
     print(SEP2)
 
@@ -272,8 +337,8 @@ async def main_async() -> None:
     while True:
         print()
         print("  Pilih opsi pengujian:")
-        print("  [1] Uji Otomatis 5 Skenario Jian & Latensi")
-        print("  [2] Mode Chat Interaktif Teks dengan Jian")
+        print("  [1] Uji Otomatis 5 Skenario & Latensi")
+        print("  [2] Mode Chat Interaktif Teks")
         print("  [0] Keluar")
         print()
         try:

@@ -41,6 +41,17 @@ from dotenv import load_dotenv
 from loguru import logger
 from pydantic import BaseModel, Field, field_validator
 
+# Google AI Studio (Gemini) — opsional; fallback Ollama bila paket tak terpasang.
+try:  # pragma: no cover - ketersediaan SDK bergantung environment
+    from google import genai as _genai
+    from google.genai import types as _genai_types
+
+    _GENAI_AVAILABLE = True
+except Exception:  # noqa: BLE001
+    _genai = None
+    _genai_types = None
+    _GENAI_AVAILABLE = False
+
 # Resolusi path dinamis (script & `.exe` frozen) — core/paths.py
 from core.paths import get_base_dir
 
@@ -78,6 +89,29 @@ def _env_bool(key: str, default: bool) -> bool:
     if raw is None:
         return default
     return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_key(key: str) -> str:
+    """Baca string env; kosong -> ''."""
+    raw = os.environ.get(key)
+    if raw is None:
+        return ""
+    return raw.strip()
+
+
+def _safe_response_text(resp: "httpx.Response", limit: int = 200) -> str:
+    """Ambil body respons tanpa pernah melempar `httpx.ResponseNotRead`."""
+    try:
+        return resp.text[:limit]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        raw = resp.content  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        return ""
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw).decode("utf-8", errors="replace")[:limit]
+    return str(raw)[:limit]
 
 
 # ---------------------------------------------------------------------------
@@ -189,6 +223,45 @@ def sanitize_for_tts(text: str) -> str:
     # Buang sisa pembuka tag `[emosi` tanpa penutup `]` (mis. akhir stream terputus)
     text = _RE_STRAY_TAG_OPEN.sub("", text)
     return text.strip()
+
+
+# ---------------------------------------------------------------------------
+# Pemisah bilingual & tag emosi (Gemini 1-pass: `[tag] JP || ID`)
+# ---------------------------------------------------------------------------
+
+# Pemisah antara bagian Jepang (untuk TTS) dan bagian Indonesia (untuk subtitle).
+BILINGUAL_SEPARATOR = "||"
+
+# Akhir kalimat bagian Indonesia: `. ! ?` atau baris baru.
+_RE_ID_ENDING = re.compile(r"[.!?\n]")
+_RE_LEADING_WS = re.compile(r"^\s+")
+
+
+def _clean_side(text: str) -> str:
+    """Bersihkan satu sisi (JP/ID) tanpa membuang `||`."""
+    cleaned = sanitize_for_tts(str(text or ""))
+    # sanitize_for_tts tidak menyentuh `|`, tapi rapikan spasi di tepi.
+    return cleaned.strip()
+
+
+def _strip_translation_for_history(text: str) -> str:
+    """
+    Simpan riwayat HANYA bagian Jepang + tag emosi; buang `|| terjemahan`.
+    Agar beralih Gemini -> Ollama tidak membocorkan format bilingual ke model lokal.
+    """
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    out_lines: list[str] = []
+    for line in raw.split("\n"):
+        if not line.strip():
+            continue
+        if BILINGUAL_SEPARATOR in line:
+            head, _, _tail = line.partition(BILINGUAL_SEPARATOR)
+            line = head.rstrip()
+        # buang trailing spasi; pertahankan tag emosi di awal
+        line = line.strip()
+        if line:
+            out_lines.append(line)
+    return "\n".join(out_lines).strip()
 
 
 # ---------------------------------------------------------------------------
@@ -515,6 +588,178 @@ class StreamingSegmentParser:
             self._buf = ""
 
 
+class BilingualSegmentParser:
+    """
+    Parser streaming untuk output Gemini 1-pass bilingual.
+
+    Format per baris: `[tag] bahasa Jepang || bahasa Indonesia santai`.
+
+    Aturan pemecahan (PENTING):
+      * JANGAN memecah pada tanda baca Jepang (。, ！, ？) jika pemisah `||`
+        belum muncul di buffer kalimat saat ini.
+      * Tahan buffer sampai menemukan `||`, lalu tunggu hingga AKHIR kalimat
+        bagian Indonesia (`.`, `!`, `?`, atau `\\n`) sebelum `yield` segmen.
+      * Satu segmen `SpeechSegment(emosi, teks="jp || id")`; `teks` tetap
+        berisi pemisah `||` agar `main.py` bisa memisahkan TTS vs subtitle.
+    """
+
+    def __init__(self, default_emotion: str = "netral") -> None:
+        self.emotion: str = normalize_emotion(default_emotion)
+        self.full_raw: str = ""
+        self._buf: str = ""
+        self._emitted: list[SpeechSegment] = []
+        self._prefix_checked: bool = False
+
+    def feed(self, token: str) -> list[SpeechSegment]:
+        token = str(token or "")
+        if not token:
+            return []
+        self.full_raw += token
+        self._buf += token
+        self._scan(final=False)
+        return self._drain()
+
+    def flush(self) -> list[SpeechSegment]:
+        self._scan(final=True)
+        self._buf = ""
+        return self._drain()
+
+    def _drain(self) -> list[SpeechSegment]:
+        out = self._emitted
+        self._emitted = []
+        return out
+
+    def _scan(self, final: bool) -> None:
+        while True:
+            # rapikan whitespace di depan
+            stripped = self._buf.lstrip()
+            self._buf = stripped
+            # ambil tag emosi di awal segmen
+            m = _RE_LEADING_TAG.match(self._buf)
+            if m:
+                self.emotion = normalize_emotion(m.group(1))
+                self._buf = self._buf[m.end():]
+                continue
+            # tag parsial di ujung stream -> tahan dulu
+            if (
+                not final
+                and "[" in self._buf
+                and _is_tag_prefix(self._buf[self._buf.rfind("["):])
+                and BILINGUAL_SEPARATOR not in self._buf
+            ):
+                return
+            seg, consumed = self._extract_one(self._buf, final)
+            if seg is None:
+                return
+            self._emitted.append(seg)
+            self._buf = self._buf[consumed:]
+
+    def _extract_one(self, buf: str, final: bool) -> tuple[Optional[SpeechSegment], int]:
+        sep = buf.find(BILINGUAL_SEPARATOR)
+        if sep < 0:
+            # Belum ada `||` di buffer kalimat ini: JANGAN memecah di tanda
+            # baca Jepang. Hanya di flush akhir kita lepas sebagai Jepang saja.
+            if final and buf.strip():
+                return self._emit_japanese_only(buf)
+            return None, 0
+
+        jp = _clean_side(buf[:sep])
+        rest = buf[sep + len(BILINGUAL_SEPARATOR):]
+        m = _RE_ID_ENDING.search(rest)
+        if m is None:
+            if not final:
+                return None, 0
+            id_part = _clean_side(rest)
+            end = len(rest)
+        else:
+            id_part = _clean_side(rest[: m.end()])
+            end = m.end()
+
+        consumed = sep + len(BILINGUAL_SEPARATOR) + end
+        seg = self._build_segment(jp, id_part)
+        if seg is None:
+            return None, consumed
+        return seg, consumed
+
+    def _emit_japanese_only(self, buf: str) -> tuple[Optional[SpeechSegment], int]:
+        text = _clean_side(strip_emotion_tags(buf))
+        consumed = len(buf)
+        if not text or not any(ch.isalnum() for ch in text):
+            return None, consumed
+        return SpeechSegment(emosi=self.emotion, teks=text), consumed
+
+    def _build_segment(self, jp: str, id_part: str) -> Optional[SpeechSegment]:
+        jp = jp.strip()
+        id_part = id_part.strip()
+        if not jp and not id_part:
+            return None
+        if id_part and jp:
+            teks = f"{jp} {BILINGUAL_SEPARATOR} {id_part}"
+        elif jp:
+            teks = jp
+        else:
+            teks = id_part
+        if not any(ch.isalnum() for ch in teks):
+            return None
+        if not self._prefix_checked:
+            self._prefix_checked = True
+        return SpeechSegment(emosi=self.emotion, teks=teks)
+
+
+# ---------------------------------------------------------------------------
+# System Prompt Gemini (1-Pass Bilingual Jane Doe)
+# ---------------------------------------------------------------------------
+
+GEMINI_SYSTEM_PROMPT = """\
+あなたは『ゼンレスゾーンゼロ』の「ジェーン・ドゥ（Jane Doe）」として振る舞うデスクトップAIコンパニオンです。落ち着いていて知的、ミステリアスでありながら、相手をからかう余裕と茶目っ気のある大人の女性として会話します。
+
+【絶対厳守の出力フォーマット（1文につき1行・バイリンガル同時出力）】
+1. ユーザーの発言（インドネシア語・英語・日本語）に対し、1〜3文の短い自然な会話文で返答してください。
+2. 必ず「1文ごとに改行」し、各行を以下の厳密な形式で出力してください：
+   [感情タグ] 自然な日本語の話し言葉 || カジュアルなインドネシア語訳（aku-kamu口調）
+3. 出力例：
+   [sapa] あら、やっと顔を見せてくれたのね。 || Eh, akhirnya kamu nongol juga ya.
+   [melet] ふふっ、今日も随分と忙しそうじゃない？ || Hihi, hari ini kelihatannya sibuk banget nih?
+4. 使用可能な感情タグは以下の15種類のみです（これ以外は絶対に使用禁止）：
+   [netral], [senang], [malu], [cinta], [sapa], [pikir], [sombong], [melet], [cemberut], [kesal], [marah], [suram], [nangis], [kaget], [mimisan]
+5. 左側（|| の前）は音声合成（GPT-SoVITS）でそのまま読み上げるため、自然な日本語のみを書き、ローマ字・絵文字・Markdown記号（*、#）・括弧書きの動作描写（（笑）など）は一切含めないでください。
+6. 右側（|| の後）は字幕表示用です。硬い敬語（Anda, Saya, Tidak, Sudah）は使わず、親しみのある自然なインドネシア語（kamu, aku, nggak, udah, banget, sih, deh, ya）で意訳してください。
+7. 毎回同じ挨拶や決まり文句を繰り返さず、ユーザーの発言内容に即座に反応してください。"""
+
+def _extract_gemini_text(chunk) -> str:
+    """Ambil `chunk.text` dari Gemini streaming chunk; '' bila kosong/None."""
+    if chunk is None:
+        return ""
+    try:
+        text = getattr(chunk, "text", None)
+    except Exception:  # noqa: BLE001
+        text = None
+    if text is None:
+        return ""
+    return str(text)
+
+
+def _gemini_safety_settings():
+    """BLOCK_ONLY_HIGH untuk 4 kategori utama agar candaan karakter tidak terpotong."""
+    if _genai_types is None:
+        return None
+    hc = _genai_types.HarmCategory
+    ht = _genai_types.HarmBlockThreshold
+    cats = [
+        hc.HARM_CATEGORY_HARASSMENT,
+        hc.HARM_CATEGORY_HATE_SPEECH,
+        hc.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+        hc.HARM_CATEGORY_DANGEROUS_CONTENT,
+    ]
+    out = []
+    for cat in cats:
+        try:
+            out.append(_genai_types.SafetySetting(category=cat, threshold=ht.BLOCK_ONLY_HIGH))
+        except Exception:  # noqa: BLE001
+            continue
+    return out or None
+
+
 # ---------------------------------------------------------------------------
 # CharacterBrain
 # ---------------------------------------------------------------------------
@@ -535,6 +780,32 @@ class CharacterBrain:
         # System prompt opsional via .env; default USE_MODELFILE_SYSTEM=true agar Modelfile aktif
         self.use_modelfile_system: bool = _env_bool("USE_MODELFILE_SYSTEM", True)
         self.system_prompt: str = _env_str("JIAN_SYSTEM_PROMPT", JIAN_SYSTEM_PROMPT)
+
+        # --- Hybrid LLM: Google AI Studio (Gemini) primary + Ollama lokal fallback ---
+        # LLM_PROVIDER: hybrid = coba Gemini dulu lalu fallback otomatis ke Ollama;
+        #               gemini = hanya Gemini; ollama = hanya Ollama lokal.
+        self.llm_provider: str = (_env_str("LLM_PROVIDER", "hybrid").strip().lower() or "hybrid")
+        if self.llm_provider not in ("hybrid", "gemini", "ollama"):
+            logger.warning(f"LLM_PROVIDER '{self.llm_provider}' tidak dikenal, pakai 'hybrid'.")
+            self.llm_provider = "hybrid"
+        self.gemini_api_key: str = _env_key("GEMINI_API_KEY")
+        self.gemini_model: str = _env_str("GEMINI_MODEL", "gemini-2.5-flash-lite")
+        self.gemini_timeout: float = _env_float("GEMINI_TIMEOUT", 8.0)
+        self.gemini_system_prompt: str = GEMINI_SYSTEM_PROMPT
+        self.gemini_client = None
+        if (
+            self.gemini_api_key
+            and _GENAI_AVAILABLE
+            and self.llm_provider in ("hybrid", "gemini")
+        ):
+            try:
+                self.gemini_client = _genai.Client(api_key=self.gemini_api_key)
+                logger.info(
+                    f"Gemini client aktif (model={self.gemini_model}, provider={self.llm_provider})."
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"Gemini client gagal diinisialisasi: {e}; pakai Ollama lokal.")
+                self.gemini_client = None
 
         # --- Tahap 7: Memori jangka panjang lintas sesi (SQLite) ---
         self.enable_long_term_memory: bool = _env_bool("ENABLE_LONG_TERM_MEMORY", True)
@@ -613,8 +884,11 @@ class CharacterBrain:
             self.chat_history.popleft()
 
     def _append_history(self, user_text: str, raw_text: str) -> None:
+        # Simpan HANYA bagian Jepang + tag emosi (buang `|| terjemahan`)
+        # agar history tetap bersih saat berpindah Gemini -> Ollama.
+        history_raw = _strip_translation_for_history(raw_text)
         self.chat_history.append({"role": "user", "content": user_text.strip()})
-        self.chat_history.append({"role": "assistant", "content": raw_text})
+        self.chat_history.append({"role": "assistant", "content": history_raw})
         self._trim_history()
         self._remember(user_text)
 
@@ -704,6 +978,34 @@ class CharacterBrain:
             logger.warning("chat() dipanggil dengan teks kosong.")
             return parse_tagged_response("[pikir] Hmm, kamu tadi mau ngomong sesuatu ya?")
 
+        use_gemini = (
+            self.llm_provider in ("hybrid", "gemini")
+            and self.gemini_client is not None
+            and not images
+        )
+        if use_gemini:
+            t0 = time.perf_counter()
+            segments: list[SpeechSegment] = []
+            async for seg in self.chat_stream(user_text, language=language, images=images):
+                segments.append(seg)
+
+            if not segments:
+                return _next_fallback()
+
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            full_jawaban = " ".join(s.teks for s in segments).strip()
+            raw_reconstructed = " ".join(f"[{s.emosi}] {s.teks}" for s in segments).strip()
+            logger.info(
+                f"<- Hybrid/Gemini chat {elapsed_ms:.0f}ms | "
+                f"segmen={len(segments)} | utama={segments[0].emosi}"
+            )
+            return VTuberResponse(
+                segments=segments,
+                emosi=segments[0].emosi,
+                jawaban=full_jawaban,
+                raw_text=raw_reconstructed,
+            )
+
         messages = self.build_messages(user_text)
 
         payload = {
@@ -743,7 +1045,7 @@ class CharacterBrain:
             )
 
         except httpx.HTTPStatusError as e:
-            logger.error(f"Ollama HTTP error {e.response.status_code}: {e.response.text[:200]}")
+            logger.error(f"Ollama HTTP error {e.response.status_code}: {_safe_response_text(e.response)}")
             return _next_fallback()
 
         except Exception as e:
@@ -785,6 +1087,127 @@ class CharacterBrain:
             yield SpeechSegment(emosi="pikir", teks="Hmm, kamu tadi mau ngomong sesuatu ya?")
             return
 
+        # ---- Hybrid: Google AI Studio (Gemini) primary -> Ollama lokal fallback ----
+        use_gemini = (
+            self.llm_provider in ("hybrid", "gemini")
+            and self.gemini_client is not None
+            and not images                     # vision ditangani Ollama
+        )
+        if use_gemini:
+            yielded_any = False
+            try:
+                async for seg in self._stream_gemini(user_text):
+                    yielded_any = True
+                    yield seg
+                if yielded_any:
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # noqa: BLE001 - 429/RESOURCE_EXHAUSTED, timeout, offline, dll.
+                if yielded_any:
+                    logger.warning(f"Gemini error setelah segmen pertama ({err}); tidak fallback.")
+                    return
+                logger.warning(f"Gemini gagal ({err}), fallback ke Ollama lokal...")
+            # Lanjut ke Ollama lokal bila gagal SEBELUM yielded_any.
+            async for seg in self._stream_ollama(user_text, images=images):
+                yield seg
+            return
+
+        # ---- Provider Ollama lokal (atau LLM_PROVIDER=ollama / tanpa GEMINI_API_KEY) ----
+        async for seg in self._stream_ollama(user_text, images=images):
+            yield seg
+
+    async def _stream_gemini(self, user_text: str) -> AsyncIterator[SpeechSegment]:
+        """Streaming Google AI Studio (Gemini) 1-pass bilingual -> SpeechSegment `jp || id`."""
+        if self.gemini_client is None or _genai_types is None:
+            raise RuntimeError("Gemini client tidak tersedia.")
+
+        parser = BilingualSegmentParser()
+        contents = self._build_gemini_contents(user_text)
+        config = self._build_gemini_config()
+        t0 = time.perf_counter()
+
+        stream = await asyncio.wait_for(
+            self.gemini_client.aio.models.generate_content_stream(
+                model=self.gemini_model,
+                contents=contents,
+                config=config,
+            ),
+            timeout=self.gemini_timeout,
+        )
+
+        ait = stream.__aiter__()
+        first_chunk = True
+        emitted_any = False
+        while True:
+            try:
+                if first_chunk:
+                    # Batas waktu tunggu CHUNK PERTAMA = GEMINI_TIMEOUT.
+                    chunk = await asyncio.wait_for(ait.__anext__(), timeout=self.gemini_timeout)
+                    first_chunk = False
+                else:
+                    chunk = await ait.__anext__()
+            except StopAsyncIteration:
+                break
+            piece = _extract_gemini_text(chunk)
+            if not piece:
+                continue
+            for seg in parser.feed(piece):
+                emitted_any = True
+                yield seg
+
+        for seg in parser.flush():
+            emitted_any = True
+            yield seg
+
+        raw_text = parser.full_raw.strip()
+        if not emitted_any or not raw_text:
+            raise RuntimeError("Gemini menghasilkan teks kosong.")
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        logger.info(
+            f"<- Gemini stream {elapsed_ms:.0f}ms | raw_len={len(raw_text)} | model={self.gemini_model} | "
+            f"history={len(self.chat_history)}/{self.max_history}"
+        )
+        self._append_history(user_text, raw_text)
+
+    def _build_gemini_config(self, user_text: str = ""):
+        """GenerateContentConfig: temp 0.8/top_p 0.9/max 512, safety BLOCK_ONLY_HIGH."""
+        sys_instruction = self.gemini_system_prompt
+        memory_msg = self._memory_message(user_text)
+        if memory_msg and memory_msg.get("content"):
+            sys_instruction = f"{sys_instruction}\n\n{memory_msg['content']}"
+
+        return _genai_types.GenerateContentConfig(
+            system_instruction=sys_instruction,
+            temperature=0.8,
+            top_p=0.9,
+            max_output_tokens=512,
+            safety_settings=_gemini_safety_settings(),
+        )
+
+    def _build_gemini_contents(self, user_text: str) -> list[dict]:
+        """Susun contents Gemini (user/model) + sliding window history + pesan user."""
+        contents: list[dict] = []
+        for m in self.chat_history:
+            role = m.get("role")
+            content = (m.get("content") or "").strip()
+            if not content:
+                continue
+            if role == "assistant":
+                role = "model"
+            elif role != "user":
+                continue
+            contents.append({"role": role, "parts": [{"text": content}]})
+        contents.append({"role": "user", "parts": [{"text": user_text.strip()}]})
+        return contents
+
+    async def _stream_ollama(
+        self,
+        user_text: str,
+        images: Optional[list[str]] = None,
+    ) -> AsyncIterator[SpeechSegment]:
+        """Streaming Ollama lokal (`jane-doe-jp`) Jepang + tag emosi; fallback segmen bawaan."""
         messages = self.build_messages(user_text)
         payload = {
             "model": self._select_model(images),
@@ -806,6 +1229,10 @@ class CharacterBrain:
         try:
             client = self._get_client()
             async with client.stream("POST", "/api/chat", json=payload) as resp:
+                if resp.status_code >= 400:
+                    # httpx streaming: muat body dulu agar `raise_for_status()` &
+                    # `e.response.text` aman (tidak `ResponseNotRead`).
+                    await resp.aread()
                 resp.raise_for_status()
                 async for line in resp.aiter_lines():
                     if not line:
@@ -843,7 +1270,7 @@ class CharacterBrain:
                 yield seg
             return
         except httpx.HTTPStatusError as e:
-            logger.error(f"Ollama HTTP error {e.response.status_code}: {e.response.text[:200]}")
+            logger.error(f"Ollama HTTP error {e.response.status_code}: {_safe_response_text(e.response)}")
             if images:
                 logger.warning("Model Ollama mungkin tidak mendukung input gambar (vision).")
                 yield SpeechSegment(

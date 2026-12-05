@@ -67,10 +67,11 @@ PROJECT_ROOT: Path = get_base_dir()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-load_dotenv(dotenv_path=get_env_path(), override=False)
+load_dotenv(dotenv_path=get_env_path(), override=True)
 
 from core.avatar import AvatarController  # noqa: E402
 from core.llm import (  # noqa: E402
+    BILINGUAL_SEPARATOR,
     VALID_EMOTIONS,
     CharacterBrain,
     SpeechSegment,
@@ -344,8 +345,6 @@ class VTuberAssistant:
         ).rstrip("/")
 
         self._translator_client: Optional[httpx.AsyncClient] = None
-        self._subtitle_tasks: set[asyncio.Task] = set()
-        self._subtitle_generation: int = 0
         # Voice barge-in opsional (.env)
         self.enable_voice_barge_in = _env_bool("ENABLE_VOICE_BARGE_IN", False) or _env_bool("BARGE_IN", False)
         self.barge_in_energy_threshold = _env_float("BARGE_IN_ENERGY_THRESHOLD", 0.02)
@@ -498,8 +497,7 @@ class VTuberAssistant:
         # 2) Hentikan aliran token LLM + producer/consumer task
         self._cancel_producer()
 
-        # 2b) Batalkan terjemahan subtitle yang masih berjalan
-        self._cancel_subtitle_tasks()
+        # 2b) (terjemahan subtitle dijalankan inline via asyncio.gather; dibatalkan bersama consumer)
 
         # 3) Kosongkan antrean kalimat TTS/RVC
         self._drain_sentence_queue()
@@ -527,7 +525,6 @@ class VTuberAssistant:
         self._listen_stop_event.set()
         self.interrupt_event.set()
         self.stop_speaking()
-        self._cancel_subtitle_tasks()
         if self._barge_in is not None:
             self._barge_in.stop()
 
@@ -780,9 +777,6 @@ class VTuberAssistant:
             self._sentence_queue = None
             self._speaking_flag.clear()
             self.avatar.set_mouth_open(0.0)
-            # Suara (GPT-SoVITS) sudah selesai; baru sekarang tunggu subtitle
-            # terjemahan selesai. Tidak menambah jeda suara (sudah di luar jalur audio).
-            await self._drain_subtitle_tasks()
 
         # Status setelah selesai / diinterupsi
         if self.interrupt_event.is_set():
@@ -818,11 +812,6 @@ class VTuberAssistant:
         if isinstance(name, str) and name.strip():
             return name.strip()
         return "Jian"
-
-    def _next_subtitle_generation(self) -> int:
-        gen = int(getattr(self, "_subtitle_generation", 0) or 0) + 1
-        self._subtitle_generation = gen
-        return gen
 
     def _subtitle_translation_enabled(self) -> bool:
         """Terjemahan subtitle aktif hanya bila SUBTITLE_TRANSLATOR=ollama."""
@@ -942,78 +931,38 @@ class VTuberAssistant:
             return source
         return translated
 
-    def _compose_subtitle_text(self, original: str, translated: Optional[str]) -> str:
-        """Susun teks subtitle akhir (single: terjemahan; dual: asli + terjemahan)."""
-        original = (original or "").strip()
-        translated = (translated or "").strip()
-        if not translated or translated == original:
-            return original
-        if self._show_dual_subtitle():
-            return f"{original}{DUAL_SUBTITLE_SEPARATOR}{translated}"
-        return translated
+    async def _translate_ja_to_id_async(self, jp_text: str) -> str:
+        """
+        Terjemahkan Jepang -> Bahasa Indonesia santai (Kasus 2).
 
-    async def _apply_translated_subtitle(self, speaker: str, original: str, generation: int) -> None:
-        """Task latar: terjemahkan lalu perbarui subtitle; tidak menyentuh jalur suara."""
+        Dijalankan PARALEL dengan sintesis GPT-SoVITS via `asyncio.gather`.
+        Memanfaatkan backend terjemahan (Ollama `jane-translator` bila
+        `SUBTITLE_TRANSLATOR=ollama`); FALLBACK ke teks Jepang asli.
+        """
+        source = (jp_text or "").strip()
+        if not source:
+            return source
+        if not self._subtitle_translation_enabled():
+            return source
         try:
-            translated = await self._translate_subtitle_text(original)
-            # Abaikan hasil usang (kalimat baru sudah tampil).
-            if generation != int(getattr(self, "_subtitle_generation", 0) or 0):
-                return
-            # Jangan reset ekspresi/suara; hanya perbarui teks subtitle.
-            self.avatar.show_subtitle(speaker, self._compose_subtitle_text(original, translated))
+            return await self._translate_subtitle_text(source)
         except asyncio.CancelledError:
             raise
-        except Exception as e:  # pragma: no cover - subtitle tidak boleh merusak pipeline
-            logger.debug(f"Pembaruan subtitle terjemahan error: {e}")
+        except Exception as e:  # noqa: BLE001 - terjemahan tidak boleh memutus suara
+            logger.debug(f"_translate_ja_to_id_async error: {e}; pakai teks asli.")
+            return source
 
-    def _schedule_subtitle_translation(self, speaker: str, original: str, generation: int) -> None:
-        """Jalankan terjemahan subtitle sebagai asyncio task paralel (fire-and-forget)."""
-        try:
-            task = asyncio.create_task(self._apply_translated_subtitle(speaker, original, generation))
-        except RuntimeError as e:  # tidak ada event loop berjalan
-            logger.debug(f"Terjemahan subtitle tidak dijadwalkan: {e}")
-            return
-        tasks = getattr(self, "_subtitle_tasks", None)
-        if tasks is None:
-            tasks = set()
-            self._subtitle_tasks = tasks
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-        # Swallow exception (kalau ada) agar tidak "Task exception was never retrieved".
-        task.add_done_callback(self._swallow_task_exception)
-
-    @staticmethod
-    def _swallow_task_exception(task: "asyncio.Task") -> None:
-        if task.cancelled():
-            return
-        try:
-            task.exception()
-        except Exception:
-            pass
-
-    async def _drain_subtitle_tasks(self) -> None:
-        """Tunggu selesai task terjemahan subtitle yang masih jalan (setelah suara selesai)."""
-        tasks = [t for t in list(getattr(self, "_subtitle_tasks", set()) or set()) if not t.done()]
-        if not tasks:
-            return
-        await asyncio.gather(*tasks, return_exceptions=True)
-
-    def _cancel_subtitle_tasks(self) -> None:
-        """Batalkan semua task terjemahan subtitle yang masih jalan (interupsi/berhenti)."""
-        tasks = list(getattr(self, "_subtitle_tasks", set()) or set())
-        if not tasks:
-            return
-        loop = getattr(self, "_loop", None)
-        for task in tasks:
-            if task.done():
-                continue
-            try:
-                if loop is not None and loop.is_running():
-                    loop.call_soon_threadsafe(task.cancel)
-                else:
-                    task.cancel()
-            except RuntimeError:
-                pass
+    def _build_subtitle_text(self, jp_text: str, id_text: str) -> str:
+        """
+        Susun `subtitle_text`:
+          SHOW_DUAL_SUBTITLE=true  -> `id_text\\n(jp_text)`
+          SHOW_DUAL_SUBTITLE=false -> `id_text`
+        """
+        jp_text = (jp_text or "").strip()
+        id_text = (id_text or "").strip()
+        if self._show_dual_subtitle():
+            return f"{id_text}\n({jp_text})"
+        return id_text
 
     async def _close_translator_client(self) -> None:
         """Tutup HTTP client terjemahan subtitle saat shutdown."""
@@ -1026,51 +975,72 @@ class VTuberAssistant:
                 logger.debug(f"Tutup translator client warning: {e}")
 
     async def _speak_segment(self, seg: SpeechSegment, sentence_queue: queue.Queue) -> None:
-        """Sintesis (Piper + RVC) + playback + subtitle + emosi + RMS lip-sync satu kalimat."""
+        """
+        Sintesis (GPT-SoVITS) + playback + subtitle + emosi + RMS lip-sync satu kalimat.
+
+        Output bilingual 1-pass `[tag] JP || ID` (Gemini) atau Jepang tunggal (Ollama):
+
+        * Kasus 1 — segmen mengandung `||`: sintesis HANYA bagian Jepang;
+          `_translate_ja_to_id_async()` TIDAK dipanggil (0 ms overhead terjemahan).
+        * Kasus 2 — tidak ada `||`: sintesis TTS + terjemahan JP->ID dijalankan
+          PARALEL via `asyncio.gather(synth_task, trans_task)`.
+
+        Subtitle disinkronkan: tidak ada `show_subtitle()` lain sebelum proses
+        sintesis/terjemahan selesai; `subtitle_text` dikirim SATU KALI tepat
+        sebelum pemutaran audio + `await asyncio.sleep(0.06)` untuk render DOM
+        WebView2, lalu `play_audio` + lip-sync. Suara TTS memakai teks Jepang.
+        """
         if self.interrupt_event.is_set() or self._app_stop_event.is_set():
             return
 
-        # Emosi + subtitle SEGERA, sebelum suara selesai (clean tanpa tag)
         clean_text = sanitize_for_tts(strip_emotion_tags(seg.teks))
         emotion = normalize_emotion(seg.emosi)
         if emotion not in VALID_EMOTIONS:
             emotion = NEUTRAL_EMOTION
         self.avatar.set_emotion(emotion)
 
-        speaker = self._speaker_name()
-        # Generasi subtitle: cegah pembaruan terjemahan usang menimpa kalimat terbaru.
-        subtitle_gen = self._next_subtitle_generation()
-
-        # Subtitle asli (Jepang) tampil SEGERA sebagai fallback; tidak menunggu terjemahan.
-        if clean_text:
-            self.avatar.show_subtitle(speaker, clean_text)
-
-        # ---------------------------------------------------------------
-        # Terjemahan subtitle (Jepang -> Bahasa Indonesia santai) SECARA
-        # PARALEL dengan sintesis suara GPT-SoVITS. Task terjemahan TIDAK
-        # di-await di jalur suara -> TIDAK menambah jeda suara (latency).
-        # Suara TTS tetap memakai teks ASLI Jepang, bukan hasil terjemahan.
-        # ---------------------------------------------------------------
-        if clean_text and self._subtitle_translation_enabled():
-            self._schedule_subtitle_translation(speaker, clean_text, subtitle_gen)
-
-        # Status bicara
-        if not self.interrupt_event.is_set():
-            self.avatar.set_status(STATUS_SPEAKING)
-
         if not clean_text:
             return
 
+        speaker = self._speaker_name()
+        if not self.interrupt_event.is_set():
+            self.avatar.set_status(STATUS_SPEAKING)
+
+        # --- Kasus 1: pemisah `||` (hasil 1-pass Gemini) ---
+        if BILINGUAL_SEPARATOR in clean_text:
+            jp_part, id_part = clean_text.split(BILINGUAL_SEPARATOR, 1)
+            jp_text = jp_part.strip()
+            id_text = id_part.strip()
+            # Jangan memanggil _translate_ja_to_id_async() lagi (0 ms overhead terjemahan).
+            audio, sr, _metrics = await self._synthesize_safe(jp_text)
+        # --- Kasus 2: segmen tunggal (Ollama / output tanpa `||`) ---
+        else:
+            jp_text = clean_text.strip()
+            # Sintesis TTS (`asyncio.to_thread(voice.synthesize, ...)`) + terjemahan
+            # JP->ID (`asyncio.create_task(_translate_ja_to_id_async)`) secara PARALEL.
+            synth_task = self._synthesize_safe(jp_text)
+            trans_task = asyncio.create_task(self._translate_ja_to_id_async(jp_text))
+            (audio, sr, _metrics), id_text = await asyncio.gather(synth_task, trans_task)
+
+        if not jp_text:
+            return
+        if self.interrupt_event.is_set() or self._app_stop_event.is_set():
+            return
+
+        id_text = (id_text or "").strip() or jp_text
+        subtitle_text = self._build_subtitle_text(jp_text, id_text)
+
+        # Mode tanpa audio (backend TTS belum siap): subtitle tetap tampil; jeda baca singkat.
         if not self._piper_available:
-            # Mode tanpa audio: jeda baca singkat agar ekspresi tetap terlihat
             if not self._warned_no_piper:
                 logger.info("Mode tanpa audio: backend TTS belum siap.")
                 self._warned_no_piper = True
-            read_sec = min(3.0, max(0.4, len(clean_text) * 0.045))
+            # Satu pemanggilan show_subtitle; tidak ada update lain sebelum ini.
+            self.avatar.show_subtitle(speaker, subtitle_text)
             self._speaking_flag.set()
             try:
+                read_sec = min(3.0, max(0.4, len(jp_text) * 0.045))
                 waited = 0.0
-                # potong jeda seketika bila diinterupsi (<300 ms)
                 while waited < read_sec:
                     if self.interrupt_event.is_set() or self._app_stop_event.is_set():
                         return
@@ -1082,15 +1052,14 @@ class VTuberAssistant:
             return
 
         try:
-            # Stage Piper + RVC (blocking CPU/GPU -> thread)
-            audio, sr, _metrics = await asyncio.to_thread(self.voice.synthesize, clean_text)
-            if self.interrupt_event.is_set() or self._app_stop_event.is_set():
-                return
             if audio is None or len(audio) == 0:
                 return
 
-            self._speaking_flag.set()
+            # Subtitle SATU KALI tepat sebelum pemutaran; beri jeda render DOM.
+            self.avatar.show_subtitle(speaker, subtitle_text)
+            await asyncio.sleep(0.06)
 
+            self._speaking_flag.set()
             # Playback streaming + RMS lip-sync real-time (blocking -> thread)
             await asyncio.to_thread(
                 self.voice.play_audio,
@@ -1106,6 +1075,27 @@ class VTuberAssistant:
         finally:
             self._speaking_flag.clear()
             self.avatar.set_mouth_open(0.0)
+
+    async def _synthesize_safe(self, jp_text: str):
+        """Sintesis GPT-SoVITS di thread; kembalikan (audio, sr, metrics), tangkap error."""
+        try:
+            return await asyncio.to_thread(self.voice.synthesize, jp_text)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"Error TTS kalimat: {e}")
+            return None, self._tts_fallback_sample_rate(), None
+
+    async def _noop_synth(self):
+        """Saat backend TTS belum siap: kembalikan audio kosong tanpa sintesis."""
+        return None, self._tts_fallback_sample_rate(), None
+
+    def _tts_fallback_sample_rate(self) -> int:
+        try:
+            sr = getattr(self.voice, "piper_sample_rate", 32000) or 32000
+        except Exception:  # noqa: BLE001
+            sr = 32000
+        return int(sr)
 
     # ------------------------------------------------------------------
     # Input user (VAD + Whisper STT atau terminal)
@@ -1193,7 +1183,6 @@ class VTuberAssistant:
 
                 await self._process_user_turn(user_text)
         finally:
-            self._cancel_subtitle_tasks()
             await self._close_translator_client()
             await self.brain.close()
             try:

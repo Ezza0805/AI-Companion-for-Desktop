@@ -139,6 +139,10 @@
     useLive2D: false,
     live2dApp: null,
     live2dModel: null,
+    cursorX: 0.0,
+    cursorY: 0.0,
+    targetCursorX: 0.0,
+    targetCursorY: 0.0,
   };
 
   // Elemen DOM
@@ -279,12 +283,19 @@
         model.internalModel.on("beforeModelUpdate", () => {
           const core = model.internalModel.coreModel;
           if (!core) return;
-          core.setParameterValueById(VBRIDGER_MOUTH_OPEN_Y, state.smoothMouth);
-          core.setParameterValueById("ParamMouthForm", liveParamState.mouthForm);
-          core.setParameterValueById(VBRIDGER_MOUTH_X, liveParamState.mouthX);
-          core.setParameterValueById(VBRIDGER_TONGUE_OUT, liveParamState.tongueOut);
-          core.setParameterValueById(VBRIDGER_CHEEK_PUFF, liveParamState.cheekPuff);
-          core.setParameterValueById(VBRIDGER_SWITCH_21, liveParamState.switch21);
+          try {
+            _setParam(core, VBRIDGER_MOUTH_OPEN_Y, state.smoothMouth);
+            _setParam(core, "ParamMouthForm", liveParamState.mouthForm);
+            _setParam(core, VBRIDGER_MOUTH_X, liveParamState.mouthX);
+            _setParam(core, VBRIDGER_TONGUE_OUT, liveParamState.tongueOut);
+            _setParam(core, VBRIDGER_CHEEK_PUFF, liveParamState.cheekPuff);
+            _setParam(core, VBRIDGER_SWITCH_21, liveParamState.switch21);
+            // Cursor eye & subtle head tracking (Tahap 7): mata + kepala mengikuti kursor.
+            _setParam(core, "ParamEyeBallX", state.cursorX * 1.0);
+            _setParam(core, "ParamEyeBallY", state.cursorY * 1.0);
+            _setParam(core, "ParamAngleX", state.cursorX * 12.0);
+            _setParam(core, "ParamAngleY", state.cursorY * 8.0);
+          } catch (_) { /* jangan ganggu rendering bila parameter tak tersedia */ }
         });
       }
 
@@ -413,7 +424,25 @@
     setVBridgerParam(VBRIDGER_SWITCH_21, 0.0);
   };
 
-  window.setMouthOpen = function (value) {
+  function _setParam(core, name, value) {
+  try {
+    if (!core || typeof core.setParameterValueById !== "function") return;
+    // Cek keberadaan parameter agar aman untuk semua model Live2D.
+    if (typeof core.getParameterIndex === "function") {
+      const idx = core.getParameterIndex(name);
+      if (idx === -1 || idx === undefined || idx === null) return;
+    }
+    core.setParameterValueById(name, value);
+  } catch (_) { /* parameter tidak ada di model ini: abaikan */ }
+}
+
+// ---- Cursor eye & subtle head tracking (Tahap 7) ----
+window.setCursorTarget = function (x, y) {
+  state.targetCursorX = clampSigned(x);
+  state.targetCursorY = clampSigned(y);
+};
+
+window.setMouthOpen = function (value) {
     state.targetMouth = clamp01(value);
   };
 
@@ -458,6 +487,12 @@
   // --------------------------------------------------------------------------
 
   function tick() {
+    // Interpolasi halus (lerp ~0.15/frame) untuk mata & kepala mengikuti kursor.
+    state.cursorX += (state.targetCursorX - state.cursorX) * 0.15;
+    state.cursorY += (state.targetCursorY - state.cursorY) * 0.15;
+    if (Math.abs(state.cursorX - state.targetCursorX) < 0.0005) state.cursorX = state.targetCursorX;
+    if (Math.abs(state.cursorY - state.targetCursorY) < 0.0005) state.cursorY = state.targetCursorY;
+
     state.smoothMouth += (state.targetMouth - state.smoothMouth) * 0.42;
     if (state.smoothMouth < 0.004 && state.targetMouth === 0) {
       state.smoothMouth = 0;

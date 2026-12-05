@@ -61,6 +61,7 @@ EMPTY_DIRS = (
     "models/piper",
     "models/rvc",
     "resources/web/model",
+    "data",                       # Tahap 7: memori SQLite (companion_memory.db dibuat runtime)
 )
 
 # Ekstensi "aset mentah besar" & cadangan yang TIDAK ikut dibungkus.
@@ -290,11 +291,19 @@ def build_pyinstaller_args(web_src: Path) -> list[str]:
     # Bantu PyInstaller menemukan hidden imports umum.
     for hidden in (
         "core", "core.paths", "core.llm", "core.stt", "core.voice", "core.avatar",
-        "ui", "ui.app_window",
+        "core.memory", "core.vision", "core.paths",
+        "ui", "ui.app_window", "ui.tray", "ui.hotkeys",
         "webview", "webview.platforms", "webview.platforms.edgechromium",
         "sounddevice", "soundfile", "scipy", "scipy.signal",
         "numpy", "onnxruntime", "httpx", "pydantic", "dotenv", "loguru",
         "silero_vad", "faster_whisper", "ctranslate2",
+        # Tahap 7
+        "pystray", "pystray.icon", "PIL", "PIL.Image", "PIL.ImageDraw", "PIL.ImageGrab",
+        "mss", "sqlite3",
+        # Hybrid LLM: Google AI Studio (google-genai)
+        "google",
+        "google.genai",
+        "google.genai.types",
     ):
         args += ["--hidden-import", hidden]
 
@@ -302,6 +311,9 @@ def build_pyinstaller_args(web_src: Path) -> list[str]:
     args += ["--collect-all", "onnxruntime"]
     args += ["--collect-all", "webview"]
     args += ["--collect-all", "sounddevice"]
+    # Tahap 7
+    args += ["--collect-all", "pystray"]
+    args += ["--collect-all", "PIL"]
 
     return args
 

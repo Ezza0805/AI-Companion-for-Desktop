@@ -68,6 +68,48 @@ def _env_str(key: str, default: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Cursor Tracking helpers (Windows, tanpa dependensi eksternal berat)
+# ---------------------------------------------------------------------------
+
+def _get_cursor_pos() -> Optional[tuple[int, int]]:
+    """Posisi kursor layar Windows `(x, y)` pixel via `ctypes.windll.user32.GetCursorPos`."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        pt = wintypes.POINT()
+        if not ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+            return None
+        return int(pt.x), int(pt.y)
+    except Exception:
+        return None
+
+
+def _clamp_signed(v: float) -> float:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return 0.0
+    return max(-1.0, min(1.0, f))
+
+
+def _window_geometry(window: Any) -> Optional[tuple[float, float, float, float]]:
+    """Ambil `(x, y, width, height)` jendela; None bila tidak bisa dibaca."""
+    try:
+        x = float(window.x)
+        y = float(window.y)
+        w = float(window.width)
+        h = float(window.height)
+        if w <= 0 or h <= 0:
+            return None
+        return x, y, w, h
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+# ---------------------------------------------------------------------------
 # Lightweight Local Static Server untuk folder resources/
 # ---------------------------------------------------------------------------
 
@@ -91,6 +133,69 @@ class _QuietResourceHandler(http.server.SimpleHTTPRequestHandler):
 class _ThreadingStaticServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+
+class _CursorTracker(threading.Thread):
+    """
+    Thread latar belakang ~25 FPS: baca posisi kursor (`GetCursorPos`),
+    hitung posisi relatif terhadap titik tengah jendela avatar, normalisasi +
+    clamp `[-1,1]`, kirim `AvatarController.set_cursor_target(x, y)`.
+
+    Hanya aktif bila jendela terlihat. `+Y` Live2D mengarah ke atas (kebalikan
+    koordinat layar Windows). Semua error diam-diam diabaikan.
+    """
+
+    def __init__(self, window_getter, visible_getter, avatar: AvatarController, fps: float = 25.0) -> None:
+        super().__init__(name="vtuber-cursor-tracker", daemon=True)
+        self._window_getter = window_getter
+        self._visible_getter = visible_getter
+        self._avatar = avatar
+        self._interval = max(0.008, 1.0 / max(1.0, fps))
+        self._stop_event = threading.Event()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def run(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self._tick()
+            except Exception:
+                pass
+            self._stop_event.wait(self._interval)
+
+    def _tick(self) -> None:
+        try:
+            if not self._visible_getter():
+                return
+        except Exception:
+            return
+        win = None
+        try:
+            win = self._window_getter()
+        except Exception:
+            win = None
+        if win is None:
+            return
+
+        pos = _get_cursor_pos()
+        if pos is None:
+            return
+        geo = _window_geometry(win)
+        if geo is None:
+            return
+
+        x, y, w, h = geo
+        center_x = x + w / 2.0
+        center_y = y + h / 2.0
+        cx, cy = pos
+
+        # Normalisasi terhadap setengah lebar/tinggi jendela; clamp [-1,1]
+        norm_x = _clamp_signed((cx - center_x) / (w / 2.0))
+        # Kebalikan koordinat: sumbu Y Live2D positif ke atas; layar Windows ke bawah
+        norm_y = _clamp_signed((center_y - cy) / (h / 2.0))
+
+        self._avatar.set_cursor_target(norm_x, norm_y)
 
 
 # ---------------------------------------------------------------------------
@@ -223,6 +328,12 @@ class DesktopAppWindow:
         self.height: int = max(280, _env_int("WINDOW_HEIGHT", 520))
         self.always_on_top: bool = _env_bool("WINDOW_ALWAYS_ON_TOP", True)
         self.avatar_model_raw: str = _env_str("AVATAR_MODEL_PATH", "")
+
+        # Tahap 7: Cursor tracking
+        self.cursor_tracking_enabled: bool = _env_bool("ENABLE_CURSOR_TRACKING", True)
+        self._visible_event = threading.Event()
+        self._visible_event.set()
+        self._cursor_tracker: Optional[_CursorTracker] = None
 
         self._server: Optional[_ThreadingStaticServer] = None
         self._server_thread: Optional[threading.Thread] = None
@@ -360,10 +471,15 @@ class DesktopAppWindow:
 
         def _on_closed() -> None:
             self.avatar.mark_closed()
+            self._visible_event.clear()
+            self._stop_cursor_tracking()
             self._stop_static_server()
 
         self.window.events.loaded += _on_loaded
         self.window.events.closed += _on_closed
+
+        # Tahap 7: cursor eye & head tracking
+        self._start_cursor_tracking()
         return self.window
 
     def run(
@@ -383,6 +499,73 @@ class DesktopAppWindow:
         finally:
             self.avatar.mark_closed()
             self._stop_static_server()
+
+    # ------------------------------------------------------------------
+    # Tahap 7: visibility, reset bounds, cursor tracking
+    # ------------------------------------------------------------------
+
+    @property
+    def is_visible(self) -> bool:
+        return self._visible_event.is_set() and self.window is not None
+
+    def show(self) -> None:
+        """Tampilkan jendela."""
+        if self.window is not None:
+            try:
+                self.window.show()
+            except Exception as e:
+                logger.debug(f"window.show() warning: {e}")
+        self._visible_event.set()
+
+    def hide(self) -> None:
+        """Sembunyikan jendela."""
+        self._visible_event.clear()
+        if self.window is not None:
+            try:
+                self.window.hide()
+            except Exception as e:
+                logger.debug(f"window.hide() warning: {e}")
+
+    def toggle_visibility(self) -> bool:
+        """Toggle tampil/sembunyi jendela; kembalikan status visible."""
+        if self.is_visible:
+            self.hide()
+            return False
+        self.show()
+        return True
+
+    def reset_window_bounds(self, margin_x: int = 20, margin_y: int = 52) -> None:
+        """Reset posisi (kanan bawah) & skala jendela ke default; tampilkan jendela."""
+        if self.window is None:
+            return
+        pos_x, pos_y = self._compute_bottom_right_position(margin_x=margin_x, margin_y=margin_y)
+        try:
+            self.window.resize(self.width, self.height)
+        except Exception as e:
+            logger.debug(f"window.resize() warning: {e}")
+        try:
+            self.window.move(pos_x, pos_y)
+        except Exception as e:
+            logger.debug(f"window.move() warning: {e}")
+        self.show()
+
+    def _start_cursor_tracking(self) -> None:
+        if not self.cursor_tracking_enabled:
+            return
+        if self._cursor_tracker is not None and self._cursor_tracker.is_alive():
+            return
+        self._cursor_tracker = _CursorTracker(
+            window_getter=lambda: self.window,
+            visible_getter=self._visible_event.is_set,
+            avatar=self.avatar,
+            fps=25.0,
+        )
+        self._cursor_tracker.start()
+
+    def _stop_cursor_tracking(self) -> None:
+        if self._cursor_tracker is not None:
+            self._cursor_tracker.stop()
+            self._cursor_tracker = None
 
     def close(self) -> None:
         """Tutup jendela dari kode Python."""

@@ -1,46 +1,104 @@
 # ==============================================================================
-# requirements.txt — 2D VTuber AI Assistant
+# requirements.txt — 2D VTuber AI Assistant (Jian / 简)
 # Python 3.14 Compatible | Hybrid CPU + GPU
 # Gunakan: pip install -r requirements.txt
+#
+# Daftar LENGKAP dependensi proyek, disinkronkan dengan SELURUH kode sumber
+# (memindai import di main.py, model_Setup.py, build_exe.py, core/*, ui/*,
+# tests/*, dan paket kritis/opsional yang diperiksa tests/test_stage1_env.py +
+# hidden-imports build_exe.py). Hanya paket pip; lihat "Aset eksternal" di bawah.
+#
+# Dependensi TRANSITIF (ditarik pip otomatis; TIDAK perlu ditulis manual):
+#   pywebview      -> bottle, proxy_tools, pythonnet, clr_loader, pywin32,
+#                     pywin32-ctypes, win32_setctime, pycparser (Windows)
+#   faster-whisper -> ctranslate2, av, tokenizers, huggingface_hub, onnxruntime,
+#                     tqdm, fsspec, filelock, numpy
+#   silero-vad     -> torch, onnxruntime, torchaudio/fsspec, six, packaging
+#   torch          -> sympy, networkx, jinja2, markupsafe, mpmath, typing_extensions,
+#                     filelock, fsspec, numpy
+#   librosa        -> soundfile, audioread, scikit-learn, joblib, numba, llvmlite,
+#                     pooch, soxr, decorator, scipy, msgpack, numpy, lazy-loader
+#   onnxruntime(-gpu) -> numpy, protobuf, flatbuffers, packaging, sympy
+#   scipy          -> numpy
+#   pystray        -> Pillow, six
+#   psutil         -> (none)
+#   httpx          -> httpcore, h11, certifi, idna, sniffio/anyio, charset-normalizer
+#   pydantic       -> annotated-types, pydantic-core, typing-extensions, typing-inspection
+#   PyInstaller    -> macholib, pefile, pywin32-ctypes, altgraph, setuptools, packaging
 # ==============================================================================
 
-# --- STT: Speech-to-Text (CPU) ---
-# SileroVAD: Voice Activity Detection
+# --- STT: Speech-to-Text (core/stt.py) ---
+# Silero VAD (Voice Activity Detection). Backend ONNX Runtime bila ada,
+# fallback PyTorch. `silero_vad.load_silero_vad(onnx=True)`.
 silero-vad>=5.1.2
-
+# torch untuk torch.from_numpy / torch.no_grad (Silero VAD); dep silero-vad.
+torch>=2.2.0
 # Faster-Whisper: STT engine (CTranslate2 backend, CPU int8)
 faster-whisper>=1.1.0
 
-# Audio input
-sounddevice>=0.4.7
-numpy>=2.0.0
+# --- Audio I/O & DSP ---
+sounddevice>=0.4.7            # input/output audio (sounddevice as sd)
+numpy>=2.0.0                  # numerik: audio buffers, mel filterbank, RVC, STT
+scipy>=1.13.0                 # scipy.signal (resample/pitch RVC); scipy*; test_stage1_env
+soundfile>=0.12.1             # baca/tulis audio; test_stage1_env kritis; hidden-import build_exe
+librosa>=0.10.2               # test_stage1_env memeriksa (opsional); core.voice TIDAK memerlukan
 
-# --- LLM: Ollama HTTP Client ---
-# Ollama harus sudah berjalan sebagai service lokal
-# Download: https://ollama.com/
-httpx>=0.27.0           # async HTTP client untuk Ollama REST API
-pydantic>=2.7.0         # validasi JSON output terstruktur dari LLM
+# --- LLM: Ollama HTTP Client (core/llm.py) ---
+# Ollama harus sudah berjalan sebagai service lokal: https://ollama.com/
+httpx>=0.27.0                 # async HTTP client untuk Ollama REST API
+pydantic>=2.7.0               # validasi JSON output terstruktur dari LLM
+google-genai>=1.0.0           # Hybrid LLM: Google AI Studio (Gemini) primary + Ollama fallback
 
-# --- TTS: Voice Pipeline ---
-# piper.exe dijalankan via subprocess (tidak perlu pip install)
-# RVC v2 inference via ONNX Runtime GPU
+# --- TTS & Voice Conversion (core/voice.py) ---
+# Backend TTS: gpt-sovits (HTTP server :9880) | voicevox (HTTP :50021) | piper.
+# Piper binary `piper.exe` dijalankan via subprocess (tidak perlu pip install).
+# RVC v2 inference via ONNX Runtime. `onnxruntime-gpu` menyediakan modul
+# `onnxruntime` + CUDA provider; CPU provider SELALU fallback. Hidden-import
+# `onnxruntime` & `--collect-all onnxruntime` dipakai build_exe.py.
 onnxruntime-gpu>=1.20.0
+# Alternatif CPU-only (jangan install keduanya sekaligus; faster-whisper juga
+# memerlukan onnxruntime):  onnxruntime>=1.20.0
 
-# Audio processing untuk RVC (pitch shift, resample)
-soundfile>=0.12.1
-librosa>=0.10.2         # resampling & pitch analysis
-scipy>=1.13.0
-
-# --- UI: Avatar & Interface (pilih salah satu) ---
-# Opsi A: PyWebView + PixiJS Live2D (browser-based renderer)
+# --- UI: Avatar & Interface (ui/*, main.py, model_Setup.py) ---
+# PyWebView + Edge WebView2 (Windows) / webkit; renderer PixiJS Live2D `简`.
 pywebview>=5.1
-
-# Opsi B: CustomTkinter (GUI tradisional, tanpa browser)
-customtkinter>=5.2.2
-Pillow>=10.4.0           # untuk rendering gambar di CTk
+Pillow>=10.4.0                # PIL: Image/ImageDraw/ImageGrab/ImageOps; tray, screenshot, icon, model_Setup
+pystray>=0.19.4               # system tray icon (Windows) — ui/tray.py
+mss>=9.0.0                    # tangkap layar lebih cepat (opsional; fallback PIL.ImageGrab)
+# Opsional UI kompatibilitas (diperiksa test_stage1_env; TIDAK di-import kode proyek;
+# `ui` memakai pywebview). Sertakan bila ingin mode CustomTkinter:
+customtkinter>=5.2.2          # Opsi B UI tradisional (test_stage1_env check optional)
+# Pillow>=10.4.0              # diperlukan customtkinter (sudah di atas)
 
 # --- Utilities ---
-python-dotenv>=1.0.1    # manajemen environment variables (.env)
-loguru>=0.7.2            # logging yang lebih baik dari stdlib
-psutil>=6.0.0            # monitoring RAM/CPU
-GPUtil>=1.4.0            # monitoring GPU (NVIDIA)
+python-dotenv>=1.0.1          # manajemen environment variables (.env)
+loguru>=0.7.2                 # logging
+psutil>=6.0.0                 # monitoring RAM/CPU (+ test_stage1_env/test_stage6_e2e)
+GPUtil>=1.4.0                 # monitoring GPU NVIDIA opsional (Tahap 1; proyek juga pakai nvidia-smi)
+
+# --- Packaging / Build (build_exe.py) ---
+pyinstaller>=6.0.0            # `python build_exe.py` -> .exe onedir; hidden-imports inside script
+
+# --- Pengujian (tests/*) ---
+# Tests berjalan sebagai skrip standalone (unittest) ATAU `python -m pytest tests/`.
+pytest>=8.0.0
+
+# ==============================================================================
+# ASET EKSTERNAL (BUKAN pip; tidak di-bundle; lihat test_stage1_env + build_exe.py):
+#   - Ollama (service) + model; Modelfile -> `ollama create vtuber-gemma`
+#   - GPT-SoVITS HTTP server :9880 ATAU VOICEVOX :50021 ATAU Piper
+#   - Piper binary bin/piper/piper.exe + models/piper/id_ID-news_tts-medium.onnx(+json)
+#   - GPT-SoVITS ref audio models/gpt_sovits/jane_doe_ref.wav + REF_TEXT
+#   - RVC ONNX models/rvc/{karakter.onnx,hubert_base.onnx,rmvpe.onnx} + CUDA12/cuDNN (opsional)
+#   - Live2D `简`/jian: 简.model3.json + 简.moc3 + textures + *.exp3.json + Scene1.motion3.json
+#     (resources/avatar/model atau resources/web/model; AVATAR_MODEL_PATH)
+#   - Microsoft Edge WebView2 Runtime (Windows, pywebview); webkitgtk/cocoa (Linux/macOS)
+#   - CUDA 12 + cuDNN (opsional untuk onnxruntime-gpu RVC); GPU NVIDIA (nvidia-smi)
+# ==============================================================================
+
+# --- Windows-only (dikomentari; ditarik otomatis pywebview/pystray/PyInstaller;
+#     ui/hotkeys.py memakai ctypes, bukan pythonnet langsung) ---
+# pythonnet>=3.0.3
+# pywin32>=306
+# pywin32-ctypes>=0.2.3
+# win32_setctime>=1.2.1

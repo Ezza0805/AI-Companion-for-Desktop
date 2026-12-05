@@ -56,11 +56,15 @@ models/piper/*
 models/rvc/*
 !models/rvc/.gitkeep
 
+models/gpt_sovits/*
+!models/gpt_sovits/.gitkeep
+
 # Model weights & ONNX
 *.onnx
 *.onnx.json
 *.pth
 *.pt
+*.ckpt
 *.bin
 *.safetensors
 *.index
@@ -118,3 +122,7 @@ logs/
 .pytest_cache/
 .coverage
 htmlcov/
+# --- Tahap 7: Memori jangka panjang (SQLite lokal) ---
+data/
+companion_memory.db
+companion_memory.db-*

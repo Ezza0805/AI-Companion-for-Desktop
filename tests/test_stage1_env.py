@@ -260,7 +260,7 @@ def check_ollama_service():
     """Cek apakah Ollama berjalan di localhost:11434."""
     try:
         import httpx
-        resp = httpx.get("http://127.0.0.1:11434/api/tags", timeout=3.0)
+        resp = httpx.get("http://192.168.1.2:11434/api/tags", timeout=3.0)
         if resp.status_code == 200:
             data = resp.json()
             models = [m["name"] for m in data.get("models", [])]

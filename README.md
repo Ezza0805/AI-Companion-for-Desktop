@@ -1,4 +1,4 @@
-# VTuber AI Assistant (Jane / Jian)
+# AI-Companion-for-Desktop
 
 Asisten VTuber 2D/Live2D lokal berbasis **Python** + **pywebview**. Pipeline hibrida
 **STT (Silero VAD + Faster-Whisper)** → **LLM hibrida** → **TTS** dengan *sentence-level

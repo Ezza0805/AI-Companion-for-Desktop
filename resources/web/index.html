@@ -1,10 +1,34 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Jian — 2D VTuber AI Assistant</title>
+  <title>Jian — Live2D AI Desktop Companion</title>
   <style>
+    :root {
+      --bg-root: #12151c;
+      --bg-panel: #181c24;
+      --bg-surface: #1f2430;
+      --bg-surface-hover: #262c3b;
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent: #6366f1;
+      --accent-soft: rgba(99, 102, 241, 0.18);
+      --accent-border: rgba(129, 140, 248, 0.45);
+      --pink-accent: #f472b6;
+      --green: #4ade80;
+      --red: #f87171;
+      --amber: #fbbf24;
+      --sky: #38bdf8;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+      --font-stack: "Inter", "Segoe UI", "Yu Gothic UI", "Meiryo", "Noto Sans JP", system-ui, -apple-system, sans-serif;
+    }
+
     * {
       box-sizing: border-box;
       margin: 0;
@@ -13,277 +37,1030 @@
       -webkit-user-select: none;
     }
 
-    html, body {
+    html {
       width: 100%;
       height: 100%;
       overflow: hidden;
       background: transparent !important;
-      font-family: "Segoe UI", "Yu Gothic UI", "Meiryo", "Noto Sans JP", "Inter", system-ui, -apple-system, sans-serif;
+      font-family: var(--font-stack);
     }
 
-    #app {
-      position: relative;
+    body {
       width: 100%;
       height: 100%;
-      display: flex;
-      flex-direction: column;
-      justify-content: flex-end;
-      background: transparent;
+      overflow: hidden;
+      font-family: var(--font-stack);
+      color: var(--text-primary);
+      background: var(--bg-root);
     }
 
-    /* Area karakter (juga berfungsi sebagai area drag desktop pet) */
-    #avatar-stage {
-      position: relative;
-      flex: 1;
-      width: 100%;
-      cursor: grab;
+    body.mode-window {
+      background: var(--bg-root);
+    }
+
+    body.mode-overlay {
+      background: transparent !important;
+    }
+
+    /* =====================================================================
+       App Layout Shell
+       ===================================================================== */
+
+    #app {
+      width: 100vw;
+      height: 100vh;
+      display: grid;
+      grid-template-columns: 272px minmax(300px, 1fr) 340px;
+      gap: 12px;
+      padding: 12px;
+      background: var(--bg-root);
+    }
+
+    @media (max-width: 980px) {
+      body.mode-window #app {
+        grid-template-columns: 236px minmax(240px, 1fr) 280px;
+        gap: 10px;
+        padding: 10px;
+      }
+    }
+
+    body.mode-overlay #app {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      padding: 0;
+      gap: 0;
+      background: transparent !important;
+    }
+
+    body.mode-overlay #settings-panel,
+    body.mode-overlay #chat-panel,
+    body.mode-overlay #stage-header {
+      display: none !important;
+    }
+
+    /* =====================================================================
+       Shared Panel Surface
+       ===================================================================== */
+
+    .studio-panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
       overflow: hidden;
     }
 
-    #avatar-stage:active {
-      cursor: grabbing;
-    }
-
-    #live2d-canvas,
-    #fallback-canvas {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      display: block;
-    }
-
-    #live2d-canvas {
-      display: none;
-      z-index: 2;
-    }
-
-    #fallback-canvas {
-      z-index: 1;
-    }
-
-    /* Floating Mini-HUD di bagian bawah */
-    #mini-hud {
-      position: relative;
-      z-index: 10;
-      margin: 0 10px 10px 10px;
-      padding: 8px 11px 10px 11px;
-      border-radius: 14px;
-      background: rgba(18, 20, 32, 0.82);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
-      color: #f4f6fb;
-    }
-
-    /* Bar atas HUD: drag handle + status + emosi + tombol tutup */
-    .hud-header {
+    .panel-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
-      margin-bottom: 6px;
+      gap: 10px;
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      flex-shrink: 0;
     }
 
-    .hud-drag-strip {
+    .panel-title-group {
       display: flex;
-      align-items: center;
-      gap: 6px;
-      flex: 1;
+      flex-direction: column;
+      gap: 2px;
       min-width: 0;
-      cursor: grab;
-      padding: 2px 0;
     }
 
-    .hud-drag-strip:active {
-      cursor: grabbing;
+    .panel-title {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+      color: var(--text-primary);
+    }
+
+    .panel-subtitle {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* =====================================================================
+       Status Pill & Dot
+       ===================================================================== */
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-subtle);
+      flex-shrink: 0;
+      max-width: 145px;
     }
 
     .status-dot {
       width: 8px;
       height: 8px;
       border-radius: 50%;
-      background: #4ade80;
-      box-shadow: 0 0 8px rgba(74, 222, 128, 0.8);
+      background: var(--green);
+      box-shadow: 0 0 8px rgba(74, 222, 128, 0.75);
       flex-shrink: 0;
       transition: background 0.2s ease, box-shadow 0.2s ease;
     }
 
     .status-dot.listening {
-      background: #38bdf8;
+      background: var(--sky);
       box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
     }
 
     .status-dot.thinking {
-      background: #fbbf24;
+      background: var(--amber);
       box-shadow: 0 0 8px rgba(251, 191, 36, 0.9);
     }
 
     .status-dot.speaking {
-      background: #f472b6;
+      background: var(--pink-accent);
       box-shadow: 0 0 8px rgba(244, 114, 182, 0.9);
     }
 
     .status-dot.muted {
-      background: #f87171;
-      box-shadow: 0 0 6px rgba(248, 113, 113, 0.7);
+      background: var(--red);
+      box-shadow: 0 0 6px rgba(248, 113, 113, 0.75);
     }
 
     #status-text {
       font-size: 11px;
       font-weight: 600;
-      color: #cbd5e1;
+      color: var(--text-secondary);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
-    #emotion-badge {
-      font-size: 10px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.4px;
-      padding: 2px 7px;
+    /* =====================================================================
+       Column 1: Left Settings Sidebar
+       ===================================================================== */
+
+    .settings-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .settings-body::-webkit-scrollbar,
+    #chat-log::-webkit-scrollbar {
+      width: 5px;
+    }
+
+    .settings-body::-webkit-scrollbar-thumb,
+    #chat-log::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.14);
       border-radius: 999px;
-      background: rgba(244, 114, 182, 0.2);
-      border: 1px solid rgba(244, 114, 182, 0.4);
-      color: #fbcfe8;
+    }
+
+    .setting-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .setting-label-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .setting-label {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .setting-hint {
+      font-size: 11px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Switch control */
+    .switch {
+      position: relative;
+      display: inline-flex;
+      width: 40px;
+      height: 22px;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+      position: absolute;
+    }
+
+    .switch-track {
+      width: 40px;
+      height: 22px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      transition: background 0.2s ease, border-color 0.2s ease;
+      position: relative;
+    }
+
+    .switch-track::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #e2e8f0;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      transition: transform 0.2s ease, background 0.2s ease;
+    }
+
+    .switch input:checked + .switch-track {
+      background: var(--accent);
+      border-color: var(--accent-border);
+    }
+
+    .switch input:checked + .switch-track::after {
+      transform: translateX(18px);
+      background: #ffffff;
+    }
+
+    .switch input:disabled + .switch-track {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* Segmented toggle buttons */
+    .segmented {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 10px;
+      background: rgba(10, 12, 18, 0.55);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .seg-btn {
+      border: none;
+      border-radius: 7px;
+      padding: 7px 8px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-stack);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .seg-btn:hover {
+      color: var(--text-primary);
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    .seg-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+      box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);
+    }
+
+    /* Range slider */
+    .speed-badge {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #c7d2fe;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .range-slider {
+      width: 100%;
+      appearance: none;
+      -webkit-appearance: none;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      outline: none;
+      cursor: pointer;
+    }
+
+    .range-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #818cf8;
+      border: 2px solid #ffffff;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+      cursor: pointer;
+      transition: transform 0.12s ease;
+    }
+
+    .range-slider::-webkit-slider-thumb:hover {
+      transform: scale(1.12);
+    }
+
+    .range-scale {
+      display: flex;
+      justify-content: space-between;
+      font-size: 10px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .settings-footer {
+      padding: 12px 14px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
       flex-shrink: 0;
     }
 
-    /* Kotak Subtitle */
-    .subtitle-box {
-      background: rgba(255, 255, 255, 0.05);
-      border-radius: 9px;
-      padding: 7px 9px;
-      margin-bottom: 8px;
-      min-height: 44px;
-      max-height: 68px;
-      overflow-y: auto;
-      font-family: "Segoe UI", "Yu Gothic UI", "Meiryo", "Noto Sans JP", "Inter", system-ui, -apple-system, sans-serif;
-      font-size: 12.5px;
-      line-height: 1.38;
-      color: #e2e8f0;
-    }
-
-    .subtitle-box::-webkit-scrollbar {
-      width: 4px;
-    }
-
-    .subtitle-box::-webkit-scrollbar-thumb {
-      background: rgba(255, 255, 255, 0.2);
-      border-radius: 4px;
-    }
-
-    #subtitle-speaker {
-      font-weight: 700;
-      color: #f472b6;
-      margin-right: 4px;
-    }
-
-    /* Tombol kontrol HUD */
-    .hud-controls {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .hud-btn {
-      flex: 1;
+    .btn-secondary {
+      width: 100%;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 5px;
-      padding: 6px 8px;
+      gap: 7px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: var(--font-stack);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn-secondary:hover {
+      background: rgba(245, 158, 11, 0.15);
+      border-color: rgba(251, 191, 36, 0.45);
+    }
+
+    .shortcut-note {
+      text-align: center;
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    /* =====================================================================
+       Column 2: Center Live2D Stage
+       ===================================================================== */
+
+    #stage-panel {
+      position: relative;
+      background: radial-gradient(circle at 50% 34%, #1e2536 0%, #151923 68%, #10131a 100%);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    body.mode-overlay #stage-panel {
+      width: 100vw;
+      height: 100vh;
+      border: none !important;
+      border-radius: 0 !important;
+      background: transparent !important;
+      box-shadow: none !important;
+    }
+
+    #stage-header {
+      position: relative;
+      z-index: 15;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 14px;
+      background: linear-gradient(180deg, rgba(16, 19, 26, 0.72) 0%, rgba(16, 19, 26, 0) 100%);
+      flex-shrink: 0;
+    }
+
+    .stage-badges {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    #emotion-badge {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(244, 114, 182, 0.16);
+      border: 1px solid rgba(244, 114, 182, 0.4);
+      color: #fbcfe8;
+      text-transform: lowercase;
+    }
+
+    .stage-chip {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .mode-switch-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--accent-border);
+      background: rgba(99, 102, 241, 0.16);
+      color: #e0e7ff;
+      font-family: var(--font-stack);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.1s ease, border-color 0.15s ease;
+    }
+
+    .mode-switch-btn:hover {
+      background: rgba(99, 102, 241, 0.28);
+      border-color: rgba(165, 180, 252, 0.65);
+    }
+
+    .mode-switch-btn:active {
+      transform: scale(0.97);
+    }
+
+    /* Single Live2D Canvas Container */
+    #avatar-stage {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      min-height: 0;
+      overflow: hidden;
+      cursor: default;
+      background: transparent !important;
+    }
+
+    body.mode-overlay #avatar-stage {
+      position: absolute;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      cursor: grab;
+    }
+
+    body.mode-overlay #avatar-stage:active {
+      cursor: grabbing;
+    }
+
+    #live2d-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: transparent !important;
+    }
+
+    /* =====================================================================
+       Overlay-Only Hover Micro Controls & Floating Subtitle Pill
+       ===================================================================== */
+
+    #overlay-hover-controls {
+      display: none;
+    }
+
+    body.mode-overlay #overlay-hover-controls {
+      position: fixed;
+      top: 10px;
+      right: 10px;
+      z-index: 40;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px;
+      border-radius: 999px;
+      background: rgba(15, 18, 26, 0.78);
       border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      opacity: 0;
+      transform: translateY(-4px);
+      pointer-events: none;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+
+    body.mode-overlay #stage-panel:hover #overlay-hover-controls,
+    body.mode-overlay.overlay-hovered #overlay-hover-controls,
+    body.mode-overlay #overlay-hover-controls:hover,
+    body.mode-overlay #overlay-hover-controls:focus-within {
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+
+    .micro-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
       background: rgba(255, 255, 255, 0.08);
       color: #f8fafc;
-      font-size: 11.5px;
-      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       cursor: pointer;
       transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
     }
 
-    .hud-btn:hover {
-      background: rgba(255, 255, 255, 0.16);
-      border-color: rgba(255, 255, 255, 0.28);
+    .micro-btn:hover {
+      background: rgba(255, 255, 255, 0.18);
+      border-color: rgba(255, 255, 255, 0.26);
     }
 
-    .hud-btn:active {
-      transform: scale(0.97);
+    .micro-btn:active {
+      transform: scale(0.94);
     }
 
-    .hud-btn.muted {
-      background: rgba(239, 68, 68, 0.25);
-      border-color: rgba(248, 113, 113, 0.55);
+    .micro-btn.muted {
+      background: rgba(239, 68, 68, 0.28);
+      border-color: rgba(248, 113, 113, 0.6);
       color: #fecaca;
     }
 
-    .hud-btn.stop-btn:hover {
-      background: rgba(245, 158, 11, 0.24);
-      border-color: rgba(251, 191, 36, 0.55);
+    /* Floating Subtitle Pill (Overlay Mode primary; hidden when idle) */
+    #floating-subtitle-pill {
+      display: none;
     }
 
-    .hud-btn-close {
-      flex: 0 0 auto;
-      width: 22px;
-      height: 22px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      border: none;
-      border-radius: 6px;
-      background: rgba(255, 255, 255, 0.08);
-      color: #94a3b8;
-      font-size: 13px;
-      line-height: 1;
+    body.mode-overlay #floating-subtitle-pill {
+      display: block;
+      position: fixed;
+      left: 14px;
+      right: 14px;
+      bottom: 14px;
+      z-index: 30;
+      padding: 9px 13px;
+      border-radius: 14px;
+      background: rgba(15, 18, 26, 0.8);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: #f1f5f9;
+      font-family: var(--font-stack);
+      font-size: 12.5px;
+      line-height: 1.42;
+      max-height: 92px;
+      overflow-y: auto;
+      opacity: 0;
+      transform: translateY(6px);
+      pointer-events: none;
+      transition: opacity 0.3s ease, transform 0.3s ease;
+    }
+
+    body.mode-overlay #floating-subtitle-pill.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    #subtitle-speaker {
+      font-weight: 700;
+      color: var(--pink-accent);
+      margin-right: 5px;
+    }
+
+    #subtitle-text {
+      white-space: pre-line;
+      word-break: break-word;
+    }
+
+    /* =====================================================================
+       Column 3: Right Conversation Log & Input Panel
+       ===================================================================== */
+
+    #chat-panel {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .btn-text-subtle {
+      border: 1px solid var(--border-subtle);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text-secondary);
+      border-radius: 7px;
+      padding: 4px 9px;
+      font-family: var(--font-stack);
+      font-size: 11px;
+      font-weight: 600;
       cursor: pointer;
       transition: background 0.15s ease, color 0.15s ease;
     }
 
-    .hud-btn-close:hover {
-      background: rgba(239, 68, 68, 0.38);
+    .btn-text-subtle:hover {
+      background: rgba(255, 255, 255, 0.1);
+      color: var(--text-primary);
+    }
+
+    #chat-log {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .chat-empty {
+      margin: auto;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 12px;
+      line-height: 1.5;
+      padding: 16px;
+    }
+
+    .chat-item {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      max-width: 94%;
+    }
+
+    .chat-item.user {
+      align-self: flex-end;
+      background: rgba(99, 102, 241, 0.16);
+      border-color: rgba(129, 140, 248, 0.3);
+    }
+
+    .chat-item.assistant {
+      align-self: flex-start;
+    }
+
+    .chat-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--text-secondary);
+    }
+
+    .chat-speaker.assistant {
+      color: var(--pink-accent);
+    }
+
+    .chat-speaker.user {
+      color: #a5b4fc;
+    }
+
+    .chat-emotion {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: rgba(244, 114, 182, 0.14);
+      border: 1px solid rgba(244, 114, 182, 0.32);
+      color: #fbcfe8;
+    }
+
+    .chat-jp {
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--text-primary);
+      user-select: text;
+      -webkit-user-select: text;
+      word-break: break-word;
+    }
+
+    .chat-translation {
+      font-size: 12px;
+      line-height: 1.42;
+      color: var(--text-secondary);
+      user-select: text;
+      -webkit-user-select: text;
+      word-break: break-word;
+    }
+
+    .chat-item.user .chat-translation {
+      color: var(--text-primary);
+    }
+
+    #chat-composer {
+      padding: 12px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+      background: rgba(15, 18, 25, 0.45);
+    }
+
+    #chat-input {
+      flex: 1;
+      min-width: 0;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-root);
+      color: var(--text-primary);
+      font-family: var(--font-stack);
+      font-size: 12.5px;
+      outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+      transition: border-color 0.15s ease;
+    }
+
+    #chat-input:focus {
+      border-color: var(--accent-border);
+    }
+
+    #chat-input::placeholder {
+      color: var(--text-muted);
+    }
+
+    #btn-send-chat {
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 9px;
+      border: none;
+      background: var(--accent);
       color: #ffffff;
+      font-family: var(--font-stack);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+
+    #btn-send-chat:hover {
+      background: #4f46e5;
+    }
+
+    #btn-send-chat:active {
+      transform: scale(0.97);
+    }
+
+    .icon-svg {
+      width: 15px;
+      height: 15px;
+      display: block;
+      flex-shrink: 0;
     }
   </style>
 </head>
-<body>
+<body class="mode-window">
   <div id="app">
-    <!-- Area avatar dengan drag region untuk memindahkan posisi desktop pet -->
-    <div id="avatar-stage" class="pywebview-drag-region" title="Tahan & geser untuk memindahkan avatar">
-      <canvas id="live2d-canvas"></canvas>
-      <canvas id="fallback-canvas"></canvas>
-    </div>
-
-    <!-- Floating Mini-HUD -->
-    <div id="mini-hud">
-      <div class="hud-header">
-        <div class="hud-drag-strip pywebview-drag-region" title="Geser jendela">
-          <span id="status-dot" class="status-dot"></span>
-          <span id="status-text">Siap</span>
+    <!-- Column 1: Settings Sidebar -->
+    <aside id="settings-panel" class="studio-panel" aria-label="Companion Settings">
+      <div class="panel-header">
+        <div class="panel-title-group">
+          <span class="panel-title" id="companion-title">Jane Companion</span>
+          <span class="panel-subtitle">Live2D Studio Controls</span>
         </div>
-        <span id="emotion-badge">netral</span>
-        <button id="btn-close" class="hud-btn-close" type="button" title="Tutup">×</button>
+        <div class="status-pill" title="Pipeline status">
+          <span id="status-dot" class="status-dot"></span>
+          <span id="status-text">Ready</span>
+        </div>
       </div>
 
-      <div class="subtitle-box" id="subtitle-box">
-        <span id="subtitle-speaker">Jian:</span>
-        <span id="subtitle-text">Halo! Aku Jian, siap nemenin kamu ngobrol hari ini~</span>
+      <div class="settings-body">
+        <!-- Voice Input / Mic Listening -->
+        <div class="setting-card">
+          <div class="setting-row">
+            <div class="setting-label-wrap">
+              <span class="setting-label">Voice Input</span>
+              <span class="setting-hint" id="mic-status-hint">Mic listening</span>
+            </div>
+            <label class="switch" title="Toggle microphone listening">
+              <input type="checkbox" id="toggle-mic" checked />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+        </div>
+
+        <!-- LLM Provider -->
+        <div class="setting-card">
+          <div class="setting-label-wrap">
+            <span class="setting-label">LLM Provider</span>
+            <span class="setting-hint" id="llm-status-hint">Hybrid Gemini (Fallback Ollama)</span>
+          </div>
+          <div class="segmented" role="group" aria-label="LLM Provider">
+            <button type="button" class="seg-btn active" id="btn-llm-hybrid" data-provider="hybrid">Hybrid Gemini</button>
+            <button type="button" class="seg-btn" id="btn-llm-ollama" data-provider="ollama">Local Ollama</button>
+          </div>
+        </div>
+
+        <!-- TTS Engine -->
+        <div class="setting-card">
+          <div class="setting-label-wrap">
+            <span class="setting-label">TTS Engine</span>
+            <span class="setting-hint" id="tts-status-hint">GPT-SoVITS active</span>
+          </div>
+          <div class="segmented" role="group" aria-label="TTS Engine">
+            <button type="button" class="seg-btn active" id="btn-tts-active" data-tts="gpt-sovits">GPT-SoVITS</button>
+            <button type="button" class="seg-btn" id="btn-tts-subtitle" data-tts="subtitle-only">Subtitle-Only</button>
+          </div>
+        </div>
+
+        <!-- Screen Vision -->
+        <div class="setting-card">
+          <div class="setting-row">
+            <div class="setting-label-wrap">
+              <span class="setting-label">Screen Vision</span>
+              <span class="setting-hint" id="vision-status-hint">Disabled</span>
+            </div>
+            <label class="switch" title="Toggle on-demand screen awareness">
+              <input type="checkbox" id="toggle-vision" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Speech Speed Slider -->
+        <div class="setting-card">
+          <div class="setting-row">
+            <span class="setting-label">Speech Speed</span>
+            <span class="speed-badge" id="speed-value">0.95x</span>
+          </div>
+          <input
+            type="range"
+            id="slider-speed"
+            class="range-slider"
+            min="0.8"
+            max="1.2"
+            step="0.05"
+            value="0.95"
+            aria-label="Speech speed multiplier"
+          />
+          <div class="range-scale">
+            <span>0.8x</span>
+            <span>1.0x</span>
+            <span>1.2x</span>
+          </div>
+        </div>
       </div>
 
-      <div class="hud-controls">
-        <button id="btn-mute" class="hud-btn" type="button">
-          <span id="mute-icon">🎙️</span>
-          <span id="mute-label">Mic Aktif</span>
+      <div class="settings-footer">
+        <button type="button" id="btn-stop-window" class="btn-secondary" title="Interrupt active speech">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="6" width="12" height="12" rx="2" />
+          </svg>
+          <span>Stop Speaking</span>
         </button>
-        <button id="btn-stop" class="hud-btn stop-btn" type="button">
-          <span>⏹️</span>
-          <span>Stop Suara</span>
+        <span class="shortcut-note">Toggle Mode: Ctrl+Shift+O</span>
+      </div>
+    </aside>
+
+    <!-- Column 2 (Windowed) / Fullscreen Transparent Stage (Overlay) -->
+    <main id="stage-panel" aria-label="Live2D Character Stage">
+      <div id="stage-header">
+        <div class="stage-badges">
+          <span id="emotion-badge">[netral]</span>
+          <span class="stage-chip">Live2D Stage</span>
+        </div>
+        <button
+          type="button"
+          id="btn-to-overlay"
+          class="mode-switch-btn"
+          title="Switch to Character-Only Overlay Mode (Ctrl+Shift+O)"
+        >
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="3" />
+            <rect x="12" y="12" width="7" height="7" rx="1.5" fill="currentColor" stroke="none" />
+          </svg>
+          <span>Overlay Mode</span>
         </button>
       </div>
-    </div>
+
+      <!-- Persistent Single Live2D Container (never recreated on mode switch) -->
+      <div id="avatar-stage" title="Live2D Avatar">
+        <canvas id="live2d-canvas"></canvas>
+      </div>
+
+      <!-- Hover-Only Micro Controls (Overlay Mode, outside #avatar-stage drag tree) -->
+      <div id="overlay-hover-controls">
+        <button
+          type="button"
+          id="btn-overlay-mute"
+          class="micro-btn"
+          title="Mute / Unmute Mic"
+          aria-label="Mute or unmute microphone"
+        >
+          <svg id="overlay-mic-on" class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+            <line x1="12" y1="19" x2="12" y2="23" />
+            <line x1="8" y1="23" x2="16" y2="23" />
+          </svg>
+          <svg id="overlay-mic-off" class="icon-svg" style="display:none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="1" y1="1" x2="23" y2="23" />
+            <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6" />
+            <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23" />
+            <line x1="12" y1="19" x2="12" y2="23" />
+            <line x1="8" y1="23" x2="16" y2="23" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          id="btn-to-window"
+          class="micro-btn"
+          title="Switch to Windowed Mode (Ctrl+Shift+O)"
+          aria-label="Switch to Windowed Mode"
+        >
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 3 21 3 21 9" />
+            <polyline points="9 21 3 21 3 15" />
+            <line x1="21" y1="3" x2="14" y2="10" />
+            <line x1="3" y1="21" x2="10" y2="14" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Minimal Floating Subtitle Pill (Overlay Mode) -->
+      <div id="floating-subtitle-pill" aria-live="polite">
+        <span id="subtitle-speaker">Jane:</span>
+        <span id="subtitle-text"></span>
+      </div>
+    </main>
+
+    <!-- Column 3: Right Conversation Log & Input -->
+    <aside id="chat-panel" class="studio-panel" aria-label="Conversation Log">
+      <div class="panel-header">
+        <div class="panel-title-group">
+          <span class="panel-title">Chat Log</span>
+          <span class="panel-subtitle">Bilingual Speech &amp; Subtitles</span>
+        </div>
+        <button type="button" id="btn-clear-chat" class="btn-text-subtle">Clear</button>
+      </div>
+
+      <div id="chat-log">
+        <div class="chat-empty" id="chat-empty">
+          Speak into your microphone or type a message below to start chatting.
+        </div>
+      </div>
+
+      <form id="chat-composer" autocomplete="off">
+        <input
+          type="text"
+          id="chat-input"
+          placeholder="Type a message..."
+          aria-label="Chat message input"
+        />
+        <button type="submit" id="btn-send-chat">Send</button>
+      </form>
+    </aside>
   </div>
 
   <!-- Live2D Cubism 4 Core + PixiJS + pixi-live2d-display -->

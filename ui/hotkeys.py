@@ -48,6 +48,7 @@ ID_TOGGLE_MUTE = 1
 ID_STOP_SPEAKING = 2
 ID_TOGGLE_WINDOW = 3
 ID_PTT = 4
+ID_TOGGLE_MODE = 5
 
 # Virtual-Key mapping (nama -> VK_*)
 VK_MAP: dict[str, int] = {
@@ -130,17 +131,21 @@ class HotkeyManager:
         hotkey_toggle_window: str = "alt+h",
         ptt_mode: bool = False,
         ptt_hotkey: str = "alt+space",
+        on_toggle_mode: Optional[Callable[[], None]] = None,
+        hotkey_toggle_mode: str = "ctrl+shift+o",
     ) -> None:
         self.on_toggle_mute = on_toggle_mute
         self.on_stop_speaking = on_stop_speaking
         self.on_toggle_window = on_toggle_window
         self.on_ptt = on_ptt
+        self.on_toggle_mode = on_toggle_mode
 
         self.hotkey_toggle_mute = hotkey_toggle_mute
         self.hotkey_stop_speaking = hotkey_stop_speaking
         self.hotkey_toggle_window = hotkey_toggle_window
         self.ptt_mode = bool(ptt_mode)
         self.ptt_hotkey = ptt_hotkey
+        self.hotkey_toggle_mode = hotkey_toggle_mode
 
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -211,6 +216,7 @@ class HotkeyManager:
         self._register(user32, ID_TOGGLE_MUTE, self.hotkey_toggle_mute)
         self._register(user32, ID_STOP_SPEAKING, self.hotkey_stop_speaking)
         self._register(user32, ID_TOGGLE_WINDOW, self.hotkey_toggle_window)
+        self._register(user32, ID_TOGGLE_MODE, self.hotkey_toggle_mode)
         if self.ptt_mode:
             self._register(user32, ID_PTT, self.ptt_hotkey)
             _m, self._ptt_vk = parse_hotkey(self.ptt_hotkey)
@@ -239,6 +245,9 @@ class HotkeyManager:
             elif hotkey_id == ID_TOGGLE_WINDOW:
                 if self.on_toggle_window:
                     self.on_toggle_window()
+            elif hotkey_id == ID_TOGGLE_MODE:
+                if self.on_toggle_mode:
+                    self.on_toggle_mode()
             elif hotkey_id == ID_PTT:
                 self._ptt_press()
         except Exception as e:

@@ -379,13 +379,26 @@ class VTuberAssistant:
         self._warned_no_piper = False
         self._loop_thread: Optional[threading.Thread] = None
 
-        # ---- Jembatan API JS + jendela transparan (main thread) ----
+        # ---- Dual-mode UI state & interactive controls ----
+        self.tts_enabled: bool = True
+        self._text_input_queue: queue.Queue[str] = queue.Queue()
+        self._stdin_reader_started: bool = False
+        self._stdin_eof: bool = False
+
+        # ---- Jembatan API JS + jendela dual-mode (main thread) ----
         self.window = DesktopAppWindow(
             avatar=self.avatar,
             on_toggle_mute=self.toggle_mute,
             on_stop_speaking=self.stop_speaking,
             on_close=self._handle_close,
             title="Jian — 2D VTuber AI Assistant",
+            on_mode_changed=self._on_ui_mode_changed,
+            on_get_settings=self.get_ui_settings,
+            on_set_llm_provider=self.set_llm_provider,
+            on_set_tts_mode=self.set_tts_mode,
+            on_set_vision=self.set_screen_vision,
+            on_set_speech_speed=self.set_speech_speed,
+            on_send_message=self.submit_chat_message,
         )
         # Alias kompatibel: `JsApiBridge`
         self.js_api_bridge: JsApiBridge = self.window.api
@@ -458,6 +471,16 @@ class VTuberAssistant:
             pass
 
         self.avatar.set_status(STATUS_MUTED if muted else STATUS_READY)
+
+        tray = getattr(self, "_tray", None)
+        if tray is not None and hasattr(tray, "refresh_menu"):
+            tray.refresh_menu()
+
+        if hasattr(self, "get_ui_settings"):
+            try:
+                self.avatar.sync_settings(self.get_ui_settings())
+            except Exception:
+                pass
 
     @property
     def is_muted(self) -> bool:
@@ -542,6 +565,161 @@ class VTuberAssistant:
     # Tahap 7: visibility, reset bounds, clean shutdown
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # Dual-Mode UI & Settings Controllers
+    # ------------------------------------------------------------------
+
+    @property
+    def ui_mode(self) -> str:
+        """Current UI mode ('window' or 'overlay')."""
+        return getattr(self.window, "ui_mode", "window")
+
+    def set_ui_mode(self, mode: str) -> str:
+        """Centralized controller to switch between Windowed and Overlay modes."""
+        if hasattr(self.window, "set_ui_mode"):
+            return self.window.set_ui_mode(mode)
+        return "window"
+
+    def toggle_ui_mode(self) -> str:
+        """Toggle between Windowed Mode and Character-Only Overlay Mode."""
+        if hasattr(self.window, "toggle_ui_mode"):
+            return self.window.toggle_ui_mode()
+        return "window"
+
+    def _on_ui_mode_changed(self, _mode: str) -> None:
+        tray = getattr(self, "_tray", None)
+        if tray is not None and hasattr(tray, "refresh_menu"):
+            tray.refresh_menu()
+
+    def get_ui_settings(self) -> dict[str, object]:
+        """Return live backend settings snapshot for the Windowed Mode sidebar."""
+        brain = getattr(self, "brain", None)
+        voice = getattr(self, "voice", None)
+
+        llm_status = (
+            brain.get_llm_status()
+            if brain is not None and hasattr(brain, "get_llm_status")
+            else {
+                "provider": getattr(brain, "llm_provider", "hybrid"),
+                "gemini_configured": bool(getattr(brain, "gemini_client", None) is not None),
+                "gemini_model": getattr(brain, "gemini_model", ""),
+                "ollama_model": getattr(brain, "model", ""),
+                "active_label": "Local Ollama" if getattr(brain, "llm_provider", "hybrid") == "ollama" else "Hybrid Gemini",
+            }
+        )
+
+        tts_engine = str(getattr(voice, "tts_engine", "gpt-sovits") or "gpt-sovits")
+        tts_enabled = bool(getattr(self, "tts_enabled", True))
+        if tts_engine == "voicevox":
+            raw_speed = float(getattr(voice, "voicevox_speed", 1.0) or 1.0)
+        elif tts_engine == "piper":
+            ls = float(getattr(voice, "length_scale", 1.0) or 1.0)
+            raw_speed = 1.0 / ls if ls > 0 else 1.0
+        else:
+            raw_speed = float(getattr(voice, "gpt_sovits_speed", 0.95) or 0.95)
+        speed = max(0.8, min(1.2, round(raw_speed, 2)))
+
+        return {
+            "mic_listening": not self.is_muted,
+            "muted": self.is_muted,
+            "text_only": bool(getattr(self, "text_only", False)),
+            "llm_provider": llm_status.get("provider", "hybrid"),
+            "llm_label": llm_status.get("active_label", "Hybrid Gemini"),
+            "gemini_configured": bool(llm_status.get("gemini_configured", False)),
+            "gemini_model": llm_status.get("gemini_model", ""),
+            "ollama_model": llm_status.get("ollama_model", ""),
+            "tts_enabled": tts_enabled,
+            "tts_engine": tts_engine,
+            "tts_mode": tts_engine if tts_enabled else "subtitle-only",
+            "tts_ready": bool(getattr(voice, "is_ready", False)),
+            "screen_vision": bool(getattr(self, "enable_vision", False)),
+            "speech_speed": speed,
+            "character_name": self._speaker_name(),
+            "ui_mode": self.ui_mode,
+        }
+
+    def set_llm_provider(self, provider: str) -> dict[str, object]:
+        """Switch LLM provider ('hybrid' or 'ollama') and push settings snapshot."""
+        brain = getattr(self, "brain", None)
+        if brain is not None:
+            if hasattr(brain, "set_llm_provider"):
+                brain.set_llm_provider(provider)
+            else:
+                brain.llm_provider = str(provider or "hybrid").strip().lower()
+        settings = self.get_ui_settings()
+        self.avatar.sync_settings(settings)
+        return settings
+
+    def set_tts_mode(self, mode_or_enabled: object) -> dict[str, object]:
+        """Toggle TTS output between active engine (e.g. GPT-SoVITS) and Subtitle-Only."""
+        if isinstance(mode_or_enabled, bool):
+            enabled = mode_or_enabled
+        else:
+            raw = str(mode_or_enabled or "").strip().lower()
+            enabled = raw not in ("subtitle-only", "subtitle", "off", "false", "0", "none")
+
+        self.tts_enabled = enabled
+        voice = getattr(self, "voice", None)
+        if enabled and voice is not None:
+            if not getattr(voice, "_loaded", False):
+                try:
+                    voice.load()
+                except Exception as exc:
+                    logger.warning(f"Failed to load voice pipeline on TTS enable: {exc}")
+            self._piper_available = bool(getattr(voice, "is_ready", False))
+        else:
+            self._piper_available = False
+
+        logger.info(f"TTS mode updated: {'enabled (' + getattr(voice, 'tts_engine', 'tts') + ')' if enabled else 'subtitle-only'}")
+        settings = self.get_ui_settings()
+        self.avatar.sync_settings(settings)
+        return settings
+
+    def set_screen_vision(self, enabled: bool) -> dict[str, object]:
+        """Enable or disable On-Demand Screen Awareness (Vision)."""
+        flag = bool(enabled)
+        self.enable_vision = flag
+        brain = getattr(self, "brain", None)
+        if brain is not None:
+            brain.enable_vision = flag
+        logger.info(f"Screen Vision {'enabled' if flag else 'disabled'}.")
+        settings = self.get_ui_settings()
+        self.avatar.sync_settings(settings)
+        return settings
+
+    def set_speech_speed(self, speed: float) -> dict[str, object]:
+        """Adjust TTS speech speed multiplier within [0.8, 1.2]."""
+        try:
+            clamped = max(0.8, min(1.2, round(float(speed), 2)))
+        except (TypeError, ValueError):
+            clamped = 0.95
+        voice = getattr(self, "voice", None)
+        if voice is not None:
+            voice.gpt_sovits_speed = clamped
+            voice.voicevox_speed = clamped
+            voice.length_scale = round(1.0 / clamped, 3)
+        logger.info(f"Speech speed updated to {clamped:.2f}x")
+        settings = self.get_ui_settings()
+        self.avatar.sync_settings(settings)
+        return settings
+
+    def submit_chat_message(self, text: str) -> bool:
+        """Enqueue a text chat message from the Web UI and wake passive listening."""
+        clean = str(text or "").strip()
+        if not clean:
+            return False
+        q = getattr(self, "_text_input_queue", None)
+        if q is None:
+            q = queue.Queue()
+            self._text_input_queue = q
+        q.put(clean)
+        # Wake passive ear.listen() if currently waiting for microphone speech
+        listen_stop = getattr(self, "_listen_stop_event", None)
+        if listen_stop is not None:
+            listen_stop.set()
+        logger.info(f"Queued UI chat message ({len(clean)} chars).")
+        return True
+
     def toggle_visibility(self) -> bool:
         """Tampilkan / Sembunyikan avatar (tray & hotkey `Alt+H`)."""
         return self.window.toggle_visibility()
@@ -574,7 +752,8 @@ class VTuberAssistant:
                 hotkey_toggle_window=_env_str_os("HOTKEY_TOGGLE_WINDOW", "alt+h"),
                 ptt_mode=self.ptt_mode,
                 ptt_hotkey=_env_str_os("PTT_HOTKEY", "alt+space"),
-
+                on_toggle_mode=self.toggle_ui_mode,
+                hotkey_toggle_mode=_env_str_os("HOTKEY_TOGGLE_MODE", "ctrl+shift+o"),
             )
             self._hotkeys.start()
         except Exception as e:
@@ -653,7 +832,10 @@ class VTuberAssistant:
         # 1. Voice Pipeline (GPT-SoVITS / VOICEVOX / Piper + RVC ONNX)
         try:
             await asyncio.to_thread(self.voice.load)
-            self._piper_available = self.voice.is_ready
+            if getattr(self, "tts_enabled", True):
+                self._piper_available = self.voice.is_ready
+            else:
+                self._piper_available = False
             if not self._piper_available:
                 logger.warning(
                     "Backend TTS belum siap atau aset Piper belum ditemukan; berjalan dalam mode subtitle saja."
@@ -686,9 +868,16 @@ class VTuberAssistant:
                 "Respons fallback akan digunakan sampai Ollama aktif."
             )
 
+        greeting = "Halo! Aku Jian, siap nemenin kamu ngobrol hari ini~"
         self.avatar.set_emotion("sapa")
         self.avatar.set_status(STATUS_READY)
-        self.avatar.show_subtitle(self._speaker_name(), "Halo! Aku Jian, siap nemenin kamu ngobrol hari ini~")
+        self.avatar.show_subtitle(self._speaker_name(), greeting)
+        self.avatar.add_chat_entry("assistant", self._speaker_name(), greeting, "", "sapa")
+        if hasattr(self, "get_ui_settings"):
+            try:
+                self.avatar.sync_settings(self.get_ui_settings())
+            except Exception:
+                pass
         return True
 
     # ------------------------------------------------------------------
@@ -703,6 +892,7 @@ class VTuberAssistant:
 
         logger.info(f"User: {user_text}")
         self.avatar.show_subtitle("Kamu", user_text)
+        self.avatar.add_chat_entry("user", "You", user_text, "", "")
         self.avatar.set_status(STATUS_THINKING)
         self.avatar.set_emotion("pikir")
 
@@ -1031,7 +1221,7 @@ class VTuberAssistant:
         if self.interrupt_event.is_set() or self._app_stop_event.is_set():
             return
 
-        # Emosi + subtitle (clean tanpa tag)
+        # Emotion + subtitle (clean, emotion tags removed).
         clean_text = sanitize_for_tts(strip_emotion_tags(seg.teks))
         emotion = normalize_emotion(seg.emosi)
         if emotion not in VALID_EMOTIONS:
@@ -1045,30 +1235,44 @@ class VTuberAssistant:
         if not self.interrupt_event.is_set():
             self.avatar.set_status(STATUS_SPEAKING)
 
-        # --- Kasus 1: pemisah `||` (1-pass Gemini bilingual) ---
+        tts_active = bool(getattr(self, "tts_enabled", True)) and bool(getattr(self, "_piper_available", False))
+
+        # --- Case 1: `||` separator present (1-pass bilingual Gemini output) ---
         if BILINGUAL_SEPARATOR in clean_text:
             jp_part, id_part = clean_text.split(BILINGUAL_SEPARATOR, 1)
             jp_text = jp_part.strip()
             id_text = id_part.strip()
-            audio, sr, _metrics = await self._synthesize_safe(jp_text)   # Jangan panggil _translate_ja_to_id_async() lagi.
-        # --- Kasus 2: segmen tunggal (Ollama / tanpa `||`) ---
+            if tts_active:
+                # Synthesize Japanese only; do NOT call _translate_ja_to_id_async() again.
+                audio, sr, _metrics = await self._synthesize_safe(jp_text)
+            else:
+                audio, sr = None, 32000
+        # --- Case 2: single-language segment (Ollama fallback / no `||`) ---
         else:
             jp_text = clean_text.strip()
-            synth_task = self._synthesize_safe(jp_text)                  # asyncio.to_thread(voice.synthesize, jp)
-            trans_task = asyncio.create_task(self._translate_ja_to_id_async(jp_text))
-            (audio, sr, _metrics), id_text = await asyncio.gather(synth_task, trans_task)
+            if tts_active:
+                # Synthesis + JP->ID translation run in parallel.
+                synth_task = self._synthesize_safe(jp_text)   # asyncio.to_thread(voice.synthesize, jp)
+                trans_task = asyncio.create_task(self._translate_ja_to_id_async(jp_text))
+                (audio, sr, _metrics), id_text = await asyncio.gather(synth_task, trans_task)
+            else:
+                audio, sr = None, 32000
+                id_text = await self._translate_ja_to_id_async(jp_text)
 
         if not jp_text or self.interrupt_event.is_set() or self._app_stop_event.is_set():
             return
 
         id_text = (id_text or "").strip() or jp_text
         subtitle_text = self._build_subtitle_text(jp_text, id_text)
+        jp_for_log = jp_text if jp_text != id_text else ""
 
-        if not self._piper_available:
-            if not self._warned_no_piper:
-                logger.info("Mode tanpa audio: backend TTS belum siap.")
+        if not tts_active:
+            if not getattr(self, "_warned_no_piper", False):
+                logger.info("Subtitle-only mode active (audio synthesis skipped).")
                 self._warned_no_piper = True
+            # Emit a single subtitle update + chat entry.
             self.avatar.show_subtitle(speaker, subtitle_text)
+            self.avatar.add_chat_entry("assistant", speaker, id_text, jp_for_log, emotion)
             self._speaking_flag.set()
             try:
                 read_sec = min(3.0, max(0.4, len(jp_text) * 0.045))
@@ -1086,15 +1290,16 @@ class VTuberAssistant:
         try:
             if audio is None or len(audio) == 0:
                 return
-            # Subtitle SATU KALI sebelum pemutaran + jeda render DOM.
+            # Emit a single subtitle + chat entry right before playback; brief render delay.
             self.avatar.show_subtitle(speaker, subtitle_text)
+            self.avatar.add_chat_entry("assistant", speaker, id_text, jp_for_log, emotion)
             await asyncio.sleep(0.06)
             self._speaking_flag.set()
             await asyncio.to_thread(
                 self.voice.play_audio,
                 audio,
                 sr,
-                self.avatar.set_mouth_from_rms,   # sinyal amplitudo RMS -> setMouthOpen
+                self.avatar.set_mouth_from_rms,   # RMS amplitude -> setMouthOpen
             )
         except asyncio.CancelledError:
             self.voice.stop()
@@ -1115,7 +1320,7 @@ class VTuberAssistant:
             return None, getattr(self.voice, "piper_sample_rate", 32000) or 32000, None
 
     async def _translate_ja_to_id_async(self, jp_text: str) -> str:
-        """Terjemahkan Jepang -> Indonesia santai (Kasus 2), paralel TTS; fallback teks asli."""
+        """Translate Japanese -> casual Indonesian (Case 2), in parallel with TTS; fall back to source."""
         source = (jp_text or "").strip()
         if not source or not self._subtitle_translation_enabled():
             return source
@@ -1124,7 +1329,7 @@ class VTuberAssistant:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
-            logger.debug(f"_translate_ja_to_id_async error: {e}; pakai teks asli.")
+            logger.debug(f"_translate_ja_to_id_async error: {e}; using original text.")
             return source
 
     def _build_subtitle_text(self, jp_text: str, id_text: str) -> str:
@@ -1139,30 +1344,92 @@ class VTuberAssistant:
     # Input user (VAD + Whisper STT atau terminal)
     # ------------------------------------------------------------------
 
+    def _ensure_stdin_reader(self) -> None:
+        """Start a single daemon thread reading terminal stdin lines into _text_input_queue."""
+        if getattr(self, "_stdin_reader_started", False) or getattr(self, "_stdin_eof", False):
+            return
+        q = getattr(self, "_text_input_queue", None)
+        if q is None:
+            return
+        self._stdin_reader_started = True
+
+        def _reader() -> None:
+            while not self._app_stop_event.is_set():
+                try:
+                    line = input("\nKamu > ")
+                except EOFError:
+                    self._stdin_eof = True
+                    # If running purely headless without a GUI window, stop loop on EOF
+                    if getattr(self, "window", None) is None:
+                        self._app_stop_event.set()
+                    return
+                except Exception:
+                    self._stdin_eof = True
+                    return
+                cleaned = str(line or "").strip()
+                if cleaned:
+                    q.put(cleaned)
+
+        threading.Thread(target=_reader, name="vtuber-stdin-reader", daemon=True).start()
+
+    def _pop_queued_chat_text(self) -> Optional[str]:
+        q = getattr(self, "_text_input_queue", None)
+        if q is None:
+            return None
+        try:
+            text = q.get_nowait()
+            return str(text).strip() or None
+        except queue.Empty:
+            return None
+
     async def _get_user_input(self) -> str:
-        """Ambil satu input ucapan dari mikrofon atau ketikan terminal."""
+        """Read next user input from Web UI chat queue, microphone (STT), or terminal."""
+        queued = self._pop_queued_chat_text()
+        if queued:
+            return queued
+
         if self.text_only or self.ear is None:
             self.avatar.set_status("Menunggu ketikan...")
-            try:
-                text = await asyncio.to_thread(input, "\nKamu > ")
-                return text.strip()
-            except EOFError:
-                self._app_stop_event.set()
-                return ""
+            q = getattr(self, "_text_input_queue", None)
+            if q is None:
+                try:
+                    text = await asyncio.to_thread(input, "\nKamu > ")
+                    return text.strip()
+                except EOFError:
+                    self._app_stop_event.set()
+                    return ""
 
-        # Tunggu selama mic sedang di-mute
+            self._ensure_stdin_reader()
+            while not self._app_stop_event.is_set():
+                queued = self._pop_queued_chat_text()
+                if queued:
+                    return queued
+                await asyncio.sleep(0.05)
+            return ""
+
+        # Wait while mic is muted, but still process Web UI text chat immediately
         while self._muted_event.is_set() and not self._app_stop_event.is_set():
+            queued = self._pop_queued_chat_text()
+            if queued:
+                return queued
             self.avatar.set_status(STATUS_MUTED)
-            await asyncio.sleep(0.15)
+            await asyncio.sleep(0.12)
 
-        # Tahap 7 Push-to-Talk: hanya rekam selama hotkey ditekan/diaktifkan
+        # Tahap 7 Push-to-Talk: only record while PTT hotkey is held, while allowing UI text chat
         if self.ptt_mode:
             while not self._ptt_active.is_set() and not self._app_stop_event.is_set():
+                queued = self._pop_queued_chat_text()
+                if queued:
+                    return queued
                 self.avatar.set_status(STATUS_MUTED)
                 await asyncio.sleep(0.1)
 
         if self._app_stop_event.is_set():
             return ""
+
+        queued = self._pop_queued_chat_text()
+        if queued:
+            return queued
 
         self._listen_stop_event.clear()
         self.avatar.set_status(STATUS_LISTENING)
@@ -1179,6 +1446,9 @@ class VTuberAssistant:
                 self._listen_stop_event,   # stop_event
                 _on_speech_start,          # on_speech_start
             )
+            queued = self._pop_queued_chat_text()
+            if queued and not (text or "").strip():
+                return queued
             return text.strip()
         except Exception as e:
             logger.error(f"Error STT listen(): {e}")
@@ -1289,6 +1559,8 @@ class VTuberAssistant:
                 else:
                     logger.warning("on_avatar_ready tidak diterima dalam 20s; lanjut tanpa siap.")
                     self.avatar.set_status(STATUS_READY)
+                self.avatar.set_ui_mode(self.ui_mode)
+                self.avatar.sync_settings(self.get_ui_settings())
                 # background asyncio daemon thread
                 self.start_orchestrator()
 

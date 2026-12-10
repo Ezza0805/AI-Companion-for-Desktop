@@ -230,6 +230,19 @@ BILINGUAL_SEPARATOR = "||"
 _RE_ID_ENDING = re.compile(r"[.!?\n]")
 
 
+
+_RE_LEAKED_META = re.compile(
+    r"(^[:\-*\s]*or\s+line\s*\d|^[,\s]*natural\.\s*\d|^maaf,\s*teks\b|^line\s*\d+\s*:)",
+    re.IGNORECASE,
+)
+
+def _is_leaked_meta_text(text: str) -> bool:
+    t = str(text or "").strip()
+    if not t:
+        return True
+    return bool(_RE_LEAKED_META.search(t))
+
+
 def _clean_side(text: str) -> str:
     return sanitize_for_tts(str(text or "")).strip()
 

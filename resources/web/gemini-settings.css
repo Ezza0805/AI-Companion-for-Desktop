@@ -1,0 +1,214 @@
+/* Kartu Pengaturan Gemini API Key & Model di Sidebar Kiri */
+#settings-panel {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+
+#settings-panel::-webkit-scrollbar {
+  width: 5px;
+}
+
+#settings-panel::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+.vt-gemini-card {
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vt-gemini-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.vt-gemini-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.vt-gemini-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f1f5f9;
+  line-height: 1.25;
+}
+
+.vt-gemini-sub {
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vt-gemini-sub.is-ready {
+  color: #a5b4fc;
+}
+
+.vt-gemini-chevron {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #94a3b8;
+  background: rgba(255, 255, 255, 0.04);
+  transition: transform 0.2s ease, color 0.15s ease;
+  flex-shrink: 0;
+}
+
+.vt-gemini-card.is-collapsed .vt-gemini-chevron {
+  transform: rotate(-90deg);
+}
+
+.vt-gemini-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.vt-gemini-card.is-collapsed .vt-gemini-body {
+  display: none;
+}
+
+.vt-gemini-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vt-gemini-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: #94a3b8;
+}
+
+.vt-gemini-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vt-gemini-input,
+.vt-gemini-select {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(11, 13, 22, 0.72);
+  color: #f8fafc;
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.vt-gemini-input:focus,
+.vt-gemini-select:focus {
+  border-color: rgba(129, 140, 248, 0.75);
+  background: rgba(15, 18, 30, 0.92);
+}
+
+.vt-gemini-select option {
+  background: #141726;
+  color: #f8fafc;
+}
+
+.vt-gemini-eye-btn {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.vt-gemini-eye-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.vt-gemini-actions {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.vt-gemini-save-btn,
+.vt-gemini-test-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.1s ease, background 0.15s ease;
+}
+
+.vt-gemini-save-btn {
+  border: 1px solid rgba(129, 140, 248, 0.55);
+  background: linear-gradient(135deg, #6366f1, #7c3aed);
+  color: #ffffff;
+}
+
+.vt-gemini-save-btn:hover {
+  opacity: 0.93;
+}
+
+.vt-gemini-test-btn {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+}
+
+.vt-gemini-test-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.vt-gemini-save-btn:active,
+.vt-gemini-test-btn:active {
+  transform: scale(0.97);
+}
+
+.vt-gemini-status {
+  font-size: 11px;
+  line-height: 1.35;
+  color: #94a3b8;
+  display: none;
+}
+
+.vt-gemini-status.is-visible {
+  display: block;
+}
+
+.vt-gemini-status.is-ok {
+  color: #6ee7b7;
+}
+
+.vt-gemini-status.is-err {
+  color: #fda4af;
+}

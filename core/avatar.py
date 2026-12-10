@@ -371,6 +371,34 @@ class AvatarController:
         flag = "true" if muted else "false"
         self._eval_js(f"window.setMutedState && window.setMutedState({flag});")
 
+    def set_ui_mode(self, mode: str) -> None:
+        """Synchronize the frontend UI mode ('window' or 'overlay') without reloading Live2D."""
+        normalized = "overlay" if str(mode or "").strip().lower() == "overlay" else "window"
+        self._eval_js(f"window.setUiMode && window.setUiMode({json.dumps(normalized)});")
+
+    def add_chat_entry(
+        self,
+        role: str,
+        speaker: str,
+        text: str,
+        jp_text: str = "",
+        emotion: str = "",
+    ) -> None:
+        """Append a bilingual conversation entry to the Windowed chat log."""
+        role_js = json.dumps(str(role or "assistant"), ensure_ascii=False)
+        sp_js = json.dumps(str(speaker or ""), ensure_ascii=False)
+        tx_js = json.dumps(str(text or ""), ensure_ascii=False)
+        jp_js = json.dumps(str(jp_text or ""), ensure_ascii=False)
+        emo_js = json.dumps(str(emotion or ""), ensure_ascii=False)
+        self._eval_js(
+            f"window.addChatEntry && window.addChatEntry({role_js}, {sp_js}, {tx_js}, {jp_js}, {emo_js});"
+        )
+
+    def sync_settings(self, settings: dict[str, Any]) -> None:
+        """Push backend settings snapshot to the Windowed settings sidebar."""
+        payload = json.dumps(settings or {}, ensure_ascii=False)
+        self._eval_js(f"window.syncSettings && window.syncSettings({payload});")
+
     def load_model(self, model_url: str) -> None:
         """Muat model Live2D (.model3.json) dari URL lokal."""
         if not model_url:

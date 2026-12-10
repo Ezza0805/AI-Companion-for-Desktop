@@ -180,6 +180,11 @@ class SystemTray:
                 default=True,
             ),
             pystray.MenuItem(
+                "Switch to Overlay / Windowed Mode",
+                self._on_toggle_ui_mode,
+                checked=lambda _item: self._is_overlay_mode(),
+            ),
+            pystray.MenuItem(
                 "Mute / Unmute Mikrofon",
                 self._on_toggle_mute,
                 checked=lambda _item: self._is_muted(),
@@ -189,6 +194,15 @@ class SystemTray:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Keluar Aplikasi", self._on_close_app),
         )
+
+    def refresh_menu(self) -> None:
+        """Refresh tray menu checkmarks after state changes."""
+        icon = self.icon
+        if icon is not None and hasattr(icon, "update_menu"):
+            try:
+                icon.update_menu()
+            except Exception as exc:
+                logger.debug(f"Tray update_menu warning: {exc}")
 
     # ------------------------------------------------------------------
     # Callbacks
@@ -206,6 +220,9 @@ class SystemTray:
 
     def _on_toggle_visibility(self, _icon: Any = None, _item: Any = None) -> None:
         self._call("toggle_visibility")
+
+    def _on_toggle_ui_mode(self, _icon: Any = None, _item: Any = None) -> None:
+        self._call("toggle_ui_mode")
 
     def _on_toggle_mute(self, _icon: Any = None, _item: Any = None) -> None:
         self._call("toggle_mute")
@@ -225,5 +242,15 @@ class SystemTray:
             if callable(val):
                 val = val()
             return bool(val)
+        except Exception:
+            return False
+
+    def _is_overlay_mode(self) -> bool:
+        """Return True when the active UI mode is 'overlay'."""
+        try:
+            mode = getattr(self.app, "ui_mode", "window")
+            if callable(mode):
+                mode = mode()
+            return str(mode).strip().lower() == "overlay"
         except Exception:
             return False

@@ -704,6 +704,13 @@ GEMINI_SYSTEM_PROMPT = """\
 # CharacterBrain
 # ---------------------------------------------------------------------------
 
+_ACTIVE_BRAIN: Optional["CharacterBrain"] = None
+
+
+def get_active_brain() -> Optional["CharacterBrain"]:
+    return _ACTIVE_BRAIN
+
+
 class CharacterBrain:
     """
     Otak karakter VTuber berbasis Ollama LLM.
@@ -715,6 +722,7 @@ class CharacterBrain:
     def __init__(self) -> None:
         self.base_url: str = _env_str("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
         self.model: str = _env_str("OLLAMA_MODEL", "jane-doe-jp")
+        self.translator_model: str = _env_str("OLLAMA_TRANSLATOR_MODEL", "jane-translator")
         self.timeout: float = _env_float("LLM_TIMEOUT", 30.0)
 
         # System prompt opsional via .env; default USE_MODELFILE_SYSTEM=true agar Modelfile aktif
@@ -766,6 +774,9 @@ class CharacterBrain:
         )
 
         self._client: Optional[httpx.AsyncClient] = None
+
+        global _ACTIVE_BRAIN
+        _ACTIVE_BRAIN = self
 
         logger.debug(
             f"CharacterBrain init: model={self.model} "
@@ -920,6 +931,121 @@ class CharacterBrain:
             f"(gemini_configured={self.gemini_client is not None})."
         )
         return self.get_llm_status()
+
+    @staticmethod
+    def _mask_api_key(key: str) -> str:
+        k = str(key or "").strip()
+        if not k:
+            return ""
+        if len(k) <= 10:
+            return "*" * len(k)
+        return f"{k[:6]}...{k[-4:]}"
+
+    @staticmethod
+    def _persist_env_vars(updates: dict[str, str]) -> None:
+        env_file = _ENV_PATH
+        lines: list[str] = []
+        if env_file.exists():
+            lines = env_file.read_text(encoding="utf-8").splitlines()
+
+        remaining = dict(updates)
+        new_lines: list[str] = []
+        for line in lines:
+            stripped = line.strip()
+            matched_key = None
+            if stripped and not stripped.startswith("#") and "=" in stripped:
+                k = stripped.split("=", 1)[0].strip()
+                if k in remaining:
+                    matched_key = k
+            if matched_key is not None:
+                val = remaining.pop(matched_key)
+                new_lines.append(f"{matched_key}={val}")
+            else:
+                new_lines.append(line)
+
+        for k, val in remaining.items():
+            new_lines.append(f"{k}={val}")
+
+        env_file.write_text("\n".join(new_lines).rstrip() + "\n", encoding="utf-8")
+
+    def get_gemini_config(self) -> dict[str, object]:
+        """Kembalikan konfigurasi Gemini saat ini (API key disamarkan)."""
+        return {
+            "has_api_key": bool(self.gemini_api_key),
+            "masked_key": self._mask_api_key(self.gemini_api_key),
+            "gemini_model": self.gemini_model,
+            "gemini_configured": bool(self.gemini_client is not None),
+            "provider": self.llm_provider,
+        }
+
+    def set_gemini_config(
+        self,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        persist: bool = True,
+    ) -> dict[str, object]:
+        """Perbarui API key & model Gemini secara live (dan simpan ke .env)."""
+        env_updates: dict[str, str] = {}
+
+        if api_key is not None:
+            clean_key = str(api_key).strip()
+            self.gemini_api_key = clean_key
+            os.environ["GEMINI_API_KEY"] = clean_key
+            env_updates["GEMINI_API_KEY"] = clean_key
+
+            if not clean_key:
+                self.gemini_client = None
+            elif _GENAI_AVAILABLE:
+                try:
+                    self.gemini_client = _genai.Client(api_key=clean_key)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(f"Gagal inisialisasi Gemini client: {exc}")
+                    self.gemini_client = None
+
+        if model is not None and str(model).strip():
+            clean_model = str(model).strip()
+            self.gemini_model = clean_model
+            os.environ["GEMINI_MODEL"] = clean_model
+            env_updates["GEMINI_MODEL"] = clean_model
+
+        if persist and env_updates:
+            try:
+                self._persist_env_vars(env_updates)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"Gagal menyimpan konfigurasi Gemini ke .env: {exc}")
+
+        logger.info(
+            f"Konfigurasi Gemini diperbarui (model={self.gemini_model}, "
+            f"configured={self.gemini_client is not None})."
+        )
+        return self.get_gemini_config()
+
+    def test_gemini_connection(self) -> dict[str, object]:
+        """Uji koneksi API key & model Gemini aktif."""
+        if not self.gemini_api_key:
+            return {"ok": False, "message": "API key belum diisi."}
+        if not _GENAI_AVAILABLE or self.gemini_client is None or _genai_types is None:
+            return {"ok": False, "message": "Client google-genai tidak tersedia."}
+        try:
+            resp = self.gemini_client.models.generate_content(
+                model=self.gemini_model,
+                contents="Balas hanya dengan kata: OK",
+                config=_genai_types.GenerateContentConfig(
+                    temperature=0.0,
+                    max_output_tokens=8,
+                ),
+            )
+            txt = _extract_gemini_text(resp).strip() or "OK"
+            return {
+                "ok": True,
+                "message": f"Terhubung ({self.gemini_model})",
+                "reply": txt,
+            }
+        except Exception as exc:  # noqa: BLE001
+            err = str(exc).strip()
+            if len(err) > 110:
+                err = err[:107] + "..."
+            return {"ok": False, "message": err or "Gagal terhubung ke Gemini."}
 
     def get_llm_status(self) -> dict[str, object]:
         """Return current LLM provider status and active model metadata."""
@@ -1085,6 +1211,7 @@ class CharacterBrain:
         ait = stream.__aiter__()
         first_chunk = True
         emitted_any = False
+        repaired_lines: list[str] = []
         while True:
             try:
                 if first_chunk:
@@ -1097,7 +1224,6 @@ class CharacterBrain:
             piece = _extract_gemini_text(chunk)
             if not piece:
                 continue
-            repaired_lines: list[str] = []
             for seg in parser.feed(piece):
                 seg = await self._ensure_bilingual_segment(seg)
                 emitted_any = True
@@ -1286,6 +1412,54 @@ class CharacterBrain:
             f"history={len(self.chat_history)}/{self.max_history}"
         )
         self._append_history(user_text, raw_text)
+
+    async def _ensure_bilingual_ollama_segment(self, seg: SpeechSegment) -> SpeechSegment:
+        """Pastikan segmen dari Ollama memiliki terjemahan `|| ID` via jane-translator."""
+        if BILINGUAL_SEPARATOR in seg.teks or not seg.teks.strip():
+            return seg
+        translated = await self._translate_via_ollama(seg.teks)
+        if translated:
+            return SpeechSegment(emosi=seg.emosi, teks=f"{seg.teks} {BILINGUAL_SEPARATOR} {translated}")
+        return seg
+
+    async def _translate_via_ollama(self, jp_text: str) -> str:
+        """Terjemahkan kalimat Jepang ke bahasa Indonesia via model khusus jane-translator."""
+        clean_jp = str(jp_text or "").strip()
+        if not clean_jp:
+            return ""
+        trans_model = self.translator_model or "jane-translator"
+        messages: list[dict[str, str]] = []
+        if trans_model == self.model:
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "Kamu adalah penerjemah dialog karakter anime Jepang ke bahasa Indonesia santai "
+                        "(gaya aku-kamu, natural, akrab). Keluarkan HANYA hasil terjemahan bahasa Indonesia "
+                        "tanpa tanda kutip, tanpa tag emosi, tanpa romaji, dan tanpa penjelasan."
+                    ),
+                }
+            )
+        messages.append({"role": "user", "content": clean_jp})
+        payload = {
+            "model": trans_model,
+            "messages": messages,
+            "stream": False,
+            "options": {
+                "temperature": 0.2,
+                "num_predict": 100,
+            },
+        }
+        try:
+            client = self._get_client()
+            resp = await asyncio.wait_for(client.post("/api/chat", json=payload), timeout=6.0)
+            resp.raise_for_status()
+            data = resp.json()
+            raw_id = ((data.get("message") or {}).get("content") or "").strip()
+            return _clean_side(strip_emotion_tags(raw_id))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"Ollama translate fallback warning: {exc}")
+            return ""
 
     # ------------------------------------------------------------------
     # Convenience: sync wrapper

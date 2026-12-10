@@ -387,6 +387,30 @@ class JsApi:
                 logger.warning(f"on_set_llm_provider callback error: {exc}")
         return self.get_settings()
 
+
+    def _resolve_brain(self):
+        for attr in ('brain', '_brain'):
+            b = getattr(self, attr, None)
+            if b is not None and hasattr(b, 'get_gemini_config'):
+                return b
+        from core.llm import get_active_brain
+        b = get_active_brain()
+        if b is not None:
+            return b
+        raise RuntimeError('CharacterBrain tidak ditemukan pada JS API bridge.')
+
+    def get_gemini_config(self) -> dict:
+        return self._resolve_brain().get_gemini_config()
+
+    def set_gemini_config(self, api_key: str | None = None, model: str | None = None, persist: bool = True) -> dict:
+        brain = self._resolve_brain()
+        cfg = brain.set_gemini_config(api_key=api_key, model=model, persist=persist)
+        cfg['llm_status'] = brain.get_llm_status()
+        return cfg
+
+    def test_gemini_connection(self) -> dict:
+        return self._resolve_brain().test_gemini_connection()
+
     def set_tts_mode(self, mode: Any) -> dict[str, Any]:
         """Switch TTS mode between active speech engine and 'subtitle-only'."""
         if self._on_set_tts_mode is not None:

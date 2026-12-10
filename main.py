@@ -107,7 +107,7 @@ NEUTRAL_EMOTION = "netral"
 SUBTITLE_TRANSLATOR_OLLAMA = "ollama"
 DEFAULT_CHARACTER_NAME = "Jane"
 DEFAULT_OLLAMA_TRANSLATOR_MODEL = "jane-translator"
-DEFAULT_SUBTITLE_TRANSLATE_TIMEOUT = 4.0
+DEFAULT_SUBTITLE_TRANSLATE_TIMEOUT = 20.0
 SUBTITLE_SOURCE_LANG = "ja"          # bahasa sumber subtitle (LLM -> TTS Jepang)
 SUBTITLE_TARGET_LANG = "id"          # bahasa target subtitle (Indonesia santai)
 
@@ -650,6 +650,36 @@ class VTuberAssistant:
         self.avatar.sync_settings(settings)
         return settings
 
+
+        return self.brain.test_gemini_connection()
+
+
+    def _resolve_brain(self):
+        for attr in ('brain', '_brain'):
+            b = getattr(self, attr, None)
+            if b is not None and hasattr(b, 'get_gemini_config'):
+                return b
+        for owner_attr in ('app', '_app', 'assistant', '_assistant', 'controller', '_controller'):
+            owner = getattr(self, owner_attr, None)
+            if owner is not None:
+                for attr in ('brain', '_brain'):
+                    b = getattr(owner, attr, None)
+                    if b is not None and hasattr(b, 'get_gemini_config'):
+                        return b
+        raise RuntimeError('CharacterBrain tidak ditemukan pada JS API bridge.')
+
+    def get_gemini_config(self) -> dict:
+        return self._resolve_brain().get_gemini_config()
+
+    def set_gemini_config(self, api_key: str | None = None, model: str | None = None, persist: bool = True) -> dict:
+        brain = self._resolve_brain()
+        cfg = brain.set_gemini_config(api_key=api_key, model=model, persist=persist)
+        cfg['llm_status'] = brain.get_llm_status()
+        return cfg
+
+    def test_gemini_connection(self) -> dict:
+        return self._resolve_brain().test_gemini_connection()
+
     def set_tts_mode(self, mode_or_enabled: object) -> dict[str, object]:
         """Toggle TTS output between active engine (e.g. GPT-SoVITS) and Subtitle-Only."""
         if isinstance(mode_or_enabled, bool):
@@ -1121,7 +1151,7 @@ class VTuberAssistant:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.debug(
+            logger.warning(
                 f"Terjemahan subtitle gagal/timeout ({timeout:.2f}s): {e}; pakai teks asli."
             )
             return source

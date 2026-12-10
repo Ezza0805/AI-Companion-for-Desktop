@@ -1,0 +1,366 @@
+/* Rapatkan celah antar panel & padding luar agar visibilitas background maksimal */
+body:not(.mode-overlay):not([class*="overlay"]) #app,
+body:not(.mode-overlay):not([class*="overlay"]) .vt-app-slide-root {
+  gap: 6px !important;
+  column-gap: 6px !important;
+  row-gap: 6px !important;
+  padding: 6px !important;
+  --vt-col-gap: 6px;
+}
+
+body:not(.mode-overlay):not([class*="overlay"]) #settings-panel,
+body:not(.mode-overlay):not([class*="overlay"]) #chat-panel,
+body:not(.mode-overlay):not([class*="overlay"]) #stage-panel,
+body:not(.mode-overlay):not([class*="overlay"]) .vt-side-panel,
+body:not(.mode-overlay):not([class*="overlay"]) .vt-stage-panel {
+  border-radius: 14px !important;
+}
+
+/* Layer Background Full-Window di Belakang Ketiga Panel */
+#vt-bg-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-color: #0d101b;
+  background-size: var(--vt-bg-size, cover);
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0;
+  transform: scale(1.02);
+  transition: opacity 0.32s ease, filter 0.2s ease;
+}
+
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) #vt-bg-layer {
+  opacity: 1;
+  filter: blur(var(--vt-bg-blur, 0px));
+}
+
+#vt-bg-dimmer {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at 50% 42%,
+    rgba(13, 16, 28, var(--vt-bg-dim, 0.2)) 0%,
+    rgba(9, 11, 20, calc(var(--vt-bg-dim, 0.2) + 0.2)) 100%
+  );
+  transition: background 0.2s ease;
+}
+
+/* Transparansi panggung utama saat background aktif (hanya di Window Mode) */
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) #app,
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) .vt-app-slide-root,
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) .vt-stage-panel,
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) #stage-panel {
+  background: transparent !important;
+}
+
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) #app {
+  position: relative;
+  z-index: 1;
+}
+
+/* Efek frosted glass blur yang seimbang di sidebar kiri & kanan */
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) #settings-panel,
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) #chat-panel,
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) .vt-side-panel {
+  background: rgba(16, 19, 32, 0.56) !important;
+  backdrop-filter: blur(22px) saturate(150%) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(150%) !important;
+  border-color: rgba(255, 255, 255, 0.13) !important;
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+}
+
+/* Lencana header stage, tombol mengambang, dan subtitle memakai frosted glass */
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) .vt-bg-toggle-btn,
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) .vt-sidebar-toggle-btn,
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) #btn-to-overlay,
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) #stage-header .stage-badges > span,
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) #stage-header .stage-badges > div,
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) #subtitle-box,
+body.vt-has-bg:not(.mode-overlay):not([class*="overlay"]) .subtitle-overlay {
+  background: rgba(16, 19, 32, 0.62) !important;
+  backdrop-filter: blur(14px) saturate(145%) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(145%) !important;
+  border-color: rgba(255, 255, 255, 0.15) !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+/* Pastikan Overlay Mode tetap 100% tembus desktop */
+body.mode-overlay #vt-bg-layer,
+body[class*="overlay"] #vt-bg-layer,
+body.mode-overlay .vt-bg-toggle-btn,
+body[class*="overlay"] .vt-bg-toggle-btn,
+body.mode-overlay .vt-bg-popover,
+body[class*="overlay"] .vt-bg-popover {
+  display: none !important;
+}
+
+/* Tombol ikon Background di samping lencana "Live2D Stage" */
+.vt-bg-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.12s ease;
+}
+
+.vt-bg-toggle-btn:hover {
+  background: rgba(99, 102, 241, 0.26) !important;
+  border-color: rgba(165, 180, 252, 0.6) !important;
+  color: #ffffff;
+}
+
+.vt-bg-toggle-btn:active {
+  transform: scale(0.95);
+}
+
+.vt-bg-toggle-btn.is-open,
+.vt-bg-toggle-btn.has-active-bg {
+  background: rgba(99, 102, 241, 0.28) !important;
+  border-color: rgba(129, 140, 248, 0.65) !important;
+  color: #e0e7ff;
+}
+
+.vt-bg-toggle-btn svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Panel Slide-Down Pilihan Background */
+.vt-bg-popover {
+  position: absolute;
+  top: 48px;
+  left: 12px;
+  width: 316px;
+  max-width: calc(100% - 24px);
+  z-index: 65;
+  border-radius: 16px;
+  padding: 14px;
+  background: rgba(16, 19, 32, 0.72);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 20px 48px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  color: #f1f5f9;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+
+  opacity: 0;
+  transform: translateY(-10px) scale(0.98);
+  transform-origin: top left;
+  pointer-events: none;
+  visibility: hidden;
+  transition:
+    opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0.22s ease;
+}
+
+.vt-bg-popover.is-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+  visibility: visible;
+}
+
+.vt-bg-pop-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vt-bg-pop-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.vt-bg-pop-badge {
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #cbd5e1;
+  max-width: 145px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vt-bg-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  max-height: 205px;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.vt-bg-item {
+  position: relative;
+  height: 62px;
+  border-radius: 11px;
+  border: 1.5px solid rgba(255, 255, 255, 0.1);
+  background-color: #131624;
+  background-size: cover;
+  background-position: center;
+  cursor: pointer;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+  padding: 6px 8px;
+  text-align: left;
+  transition: border-color 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease;
+}
+
+.vt-bg-item:hover {
+  border-color: rgba(165, 180, 252, 0.55);
+  transform: translateY(-1px);
+}
+
+.vt-bg-item.is-selected {
+  border-color: #818cf8;
+  box-shadow: 0 0 0 2px rgba(129, 140, 248, 0.28);
+}
+
+.vt-bg-item::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(10, 12, 22, 0.86) 0%, rgba(10, 12, 22, 0.12) 65%, transparent 100%);
+  pointer-events: none;
+}
+
+.vt-bg-item-label {
+  position: relative;
+  z-index: 1;
+  font-size: 11px;
+  font-weight: 500;
+  color: #f1f5f9;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 100%;
+}
+
+.vt-bg-item-del {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 2;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(15, 18, 30, 0.82);
+  color: #fca5a5;
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.vt-bg-item:hover .vt-bg-item-del {
+  opacity: 1;
+}
+
+.vt-bg-upload-btn {
+  width: 100%;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px dashed rgba(165, 180, 252, 0.45);
+  background: rgba(99, 102, 241, 0.16);
+  color: #e0e7ff;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.vt-bg-upload-btn:hover {
+  background: rgba(99, 102, 241, 0.26);
+  border-color: rgba(165, 180, 252, 0.85);
+}
+
+.vt-bg-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.vt-bg-slider-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.vt-bg-slider-row input[type="range"] {
+  width: 150px;
+  accent-color: #818cf8;
+  cursor: pointer;
+}
+
+.vt-bg-fit-group {
+  display: inline-flex;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.vt-bg-fit-btn {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.vt-bg-fit-btn.is-active {
+  background: #6366f1;
+  color: #ffffff;
+}

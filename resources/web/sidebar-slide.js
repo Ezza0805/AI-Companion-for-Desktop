@@ -118,13 +118,12 @@
     leftPanel.dataset.vtSide = "left";
     rightPanel.dataset.vtSide = "right";
 
-    // Hapus sisa inline style dari versi sebelumnya agar CSS class sepenuhnya memegang kendali
     appRoot.style.gridTemplateColumns = "";
     leftPanel.style.marginRight = "";
     rightPanel.style.marginLeft = "";
 
     const computedRoot = getComputedStyle(appRoot);
-    const colGap = parseFloat(computedRoot.columnGap) || 12;
+    const colGap = parseFloat(computedRoot.columnGap) || 6;
     const leftW = Math.round(leftPanel.getBoundingClientRect().width) || 272;
     const rightW = Math.round(rightPanel.getBoundingClientRect().width) || 340;
     document.documentElement.style.setProperty("--vt-col-gap", `${colGap}px`);
@@ -134,23 +133,38 @@
     let leftCollapsed = localStorage.getItem(STORAGE_LEFT) === "1";
     let rightCollapsed = localStorage.getItem(STORAGE_RIGHT) === "1";
     let buttons = null;
-    let resizeTimers = [];
+    let resizeRaf = null;
     let switchTimer = null;
 
-    function queueCanvasRecenter(delays) {
-      resizeTimers.forEach((t) => clearTimeout(t));
-      resizeTimers = delays.map((ms) =>
-        setTimeout(() => {
-          if (!isOverlayMode()) {
-            window.dispatchEvent(new Event("resize"));
-          }
-        }, ms)
-      );
+    function fireSingleResize() {
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        if (!isOverlayMode()) {
+          window.dispatchEvent(new Event("resize"));
+        }
+      });
     }
 
-    function applyState(animate = true) {
+    function playOpenAnim(panel, cls) {
+      panel.classList.remove(cls);
+      void panel.offsetWidth;
+      panel.classList.add(cls);
+      setTimeout(() => panel.classList.remove(cls), 260);
+    }
+
+    function applyState(changedSide = null) {
+      const prevLeft = document.body.classList.contains("vt-left-closed");
+      const prevRight = document.body.classList.contains("vt-right-closed");
+
       document.body.classList.toggle("vt-left-closed", leftCollapsed);
       document.body.classList.toggle("vt-right-closed", rightCollapsed);
+
+      if (changedSide === "left" && prevLeft && !leftCollapsed) {
+        playOpenAnim(leftPanel, "vt-anim-in-left");
+      }
+      if (changedSide === "right" && prevRight && !rightCollapsed) {
+        playOpenAnim(rightPanel, "vt-anim-in-right");
+      }
 
       if (buttons) {
         buttons.leftBtn.classList.toggle("is-collapsed", leftCollapsed);
@@ -161,7 +175,7 @@
       localStorage.setItem(STORAGE_RIGHT, rightCollapsed ? "1" : "0");
 
       if (!isOverlayMode()) {
-        queueCanvasRecenter(animate ? [310] : [120, 340]);
+        fireSingleResize();
       }
     }
 
@@ -169,11 +183,11 @@
       stagePanel,
       () => {
         leftCollapsed = !leftCollapsed;
-        applyState(true);
+        applyState("left");
       },
       () => {
         rightCollapsed = !rightCollapsed;
-        applyState(true);
+        applyState("right");
       }
     );
 
@@ -182,11 +196,11 @@
         if (e.key === "[") {
           e.preventDefault();
           leftCollapsed = !leftCollapsed;
-          applyState(true);
+          applyState("left");
         } else if (e.key === "]") {
           e.preventDefault();
           rightCollapsed = !rightCollapsed;
-          applyState(true);
+          applyState("right");
         }
       }
     });
@@ -200,15 +214,15 @@
         if (switchTimer) clearTimeout(switchTimer);
         switchTimer = setTimeout(() => {
           document.body.classList.remove("vt-mode-switching");
-        }, 380);
+        }, 320);
         if (!nowOverlay) {
-          queueCanvasRecenter([120, 350]);
+          setTimeout(fireSingleResize, 160);
         }
       }
     });
     observer.observe(document.body, { attributes: true, attributeFilter: ["class"] });
 
-    applyState(false);
+    applyState(null);
   }
 
   if (document.readyState === "loading") {

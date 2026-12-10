@@ -1,6 +1,17 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <script>
+    (() => {
+      const origGetContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(type, attrs) {
+        if (type === "webgl" || type === "webgl2" || type === "experimental-webgl") {
+          attrs = Object.assign({}, attrs, { preserveDrawingBuffer: true });
+        }
+        return origGetContext.call(this, type, attrs);
+      };
+    })();
+  </script>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Jian — Live2D AI Desktop Companion</title>
@@ -861,6 +872,7 @@
   </style>
   <link rel="stylesheet" href="sidebar-slide.css">
   <link rel="stylesheet" href="gemini-settings.css">
+  <link rel="stylesheet" href="stage-background.css">
 </head>
 <body class="mode-window">
   <div id="app">
@@ -1072,5 +1084,6 @@
   <script src="avatar.js" defer></script>
   <script src="sidebar-slide.js" defer></script>
   <script src="gemini-settings.js" defer></script>
+  <script src="stage-background.js" defer></script>
 </body>
 </html>

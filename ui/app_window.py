@@ -411,6 +411,36 @@ class JsApi:
     def test_gemini_connection(self) -> dict:
         return self._resolve_brain().test_gemini_connection()
 
+
+    def save_stage_background(self, filename: str, data_url: str) -> dict:
+        import base64, time
+        from pathlib import Path
+        bg_dir = Path('resources/web/user_backgrounds')
+        bg_dir.mkdir(parents=True, exist_ok=True)
+        if ',' not in data_url:
+            raise ValueError('Format data gambar tidak valid.')
+        header, b64 = data_url.split(',', 1)
+        ext = '.png'
+        if 'image/jpeg' in header or 'image/jpg' in header:
+            ext = '.jpg'
+        elif 'image/webp' in header:
+            ext = '.webp'
+        elif 'image/gif' in header:
+            ext = '.gif'
+        safe_stem = ''.join(c for c in Path(filename).stem if c.isalnum() or c in ('-', '_'))[:28] or 'bg'
+        out_name = f'{safe_stem}_{int(time.time())}{ext}'
+        (bg_dir / out_name).write_bytes(base64.b64decode(b64))
+        return {'ok': True, 'url': f'user_backgrounds/{out_name}', 'name': Path(filename).stem[:24] or out_name}
+
+    def delete_stage_background(self, rel_url: str) -> dict:
+        from pathlib import Path
+        if rel_url.startswith('user_backgrounds/'):
+            target = Path('resources/web') / Path(rel_url).name
+            target = Path('resources/web/user_backgrounds') / Path(rel_url).name
+            if target.exists() and target.is_file():
+                target.unlink()
+        return {'ok': True}
+
     def set_tts_mode(self, mode: Any) -> dict[str, Any]:
         """Switch TTS mode between active speech engine and 'subtitle-only'."""
         if self._on_set_tts_mode is not None:

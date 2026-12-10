@@ -1,13 +1,4 @@
-/* Smooth Slide-Toggle & Instant Window-Mode Restore */
-.vt-app-slide-root {
-  transition: grid-template-columns 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-body.vt-mode-switching .vt-app-slide-root,
-body.vt-mode-switching .vt-side-panel {
-  transition: none !important;
-}
-
+/* Smooth Slide-Toggle Anti-Flicker untuk Panel Kiri & Kanan */
 body:not(.mode-overlay).vt-left-closed .vt-app-slide-root {
   grid-template-columns: 0px minmax(0, 1fr) var(--vt-right-w, 340px) !important;
 }
@@ -26,18 +17,21 @@ body:not(.mode-overlay).vt-left-closed.vt-right-closed .vt-app-slide-root {
   overflow: hidden;
 }
 
+.vt-stage-panel canvas {
+  display: block;
+  margin: 0 auto;
+}
+
 .vt-side-panel {
   min-width: 0;
   transition:
-    width 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    min-width 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    max-width 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.2s ease,
-    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    padding 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    margin 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    border-width 0.2s ease !important;
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease !important;
   will-change: transform, opacity;
+}
+
+body.vt-mode-switching .vt-side-panel {
+  transition: none !important;
 }
 
 body:not(.mode-overlay).vt-left-closed .vt-side-panel[data-vt-side="left"],
@@ -55,13 +49,44 @@ body:not(.mode-overlay).vt-right-closed .vt-side-panel[data-vt-side="right"] {
 }
 
 body:not(.mode-overlay).vt-left-closed .vt-side-panel[data-vt-side="left"] {
-  transform: translateX(-20px);
-  margin-right: calc(var(--vt-col-gap, 12px) * -1) !important;
+  transform: translateX(-22px);
+  margin-right: calc(var(--vt-col-gap, 6px) * -1) !important;
 }
 
 body:not(.mode-overlay).vt-right-closed .vt-side-panel[data-vt-side="right"] {
-  transform: translateX(20px);
-  margin-left: calc(var(--vt-col-gap, 12px) * -1) !important;
+  transform: translateX(22px);
+  margin-left: calc(var(--vt-col-gap, 6px) * -1) !important;
+}
+
+/* Animasi slide-in halus saat panel dibuka kembali */
+@keyframes vtSlideInLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes vtSlideInRight {
+  from {
+    opacity: 0;
+    transform: translateX(22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.vt-side-panel.vt-anim-in-left {
+  animation: vtSlideInLeft 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.vt-side-panel.vt-anim-in-right {
+  animation: vtSlideInRight 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .vt-sidebar-toggle-btn {

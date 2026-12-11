@@ -254,6 +254,12 @@ def _decode_rmvpe_salience(salience: np.ndarray, thred: float = 0.03) -> np.ndar
 # AnimeVoicePipeline
 # ---------------------------------------------------------------------------
 
+
+def _onnx_piper_active() -> bool:
+    """True bila mode Piper/ONNX dipilih via UI (`VTUBER_TTS_PIPER=1`)."""
+    return os.environ.get("VTUBER_TTS_PIPER", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 class AnimeVoicePipeline:
     """
     Pipeline TTS In-Memory: GPT-SoVITS / VOICEVOX / Piper -> opsional RVC v2 ONNX (GPU CUDA).
@@ -820,9 +826,23 @@ class AnimeVoicePipeline:
 
         t_start = time.perf_counter()
 
-        # Stage 1: Base TTS
+        # Stage 1: Base TTS (alihkan ke LocalOnnxTTSManager saat mode Piper aktif)
         t_tts0 = time.perf_counter()
-        if engine == "gpt-sovits":
+        if _onnx_piper_active():
+            from core.piper_engine import get_onnx_tts_manager
+
+            mgr = get_onnx_tts_manager()
+            wav_bytes = mgr.synthesize_wav(text, text, speed=float(self.gpt_sovits_speed or 1.0))
+            if wav_bytes:
+                base_audio, base_sr = _decode_wav_bytes(wav_bytes)
+                engine = "piper-onnx"
+            elif engine == "gpt-sovits":
+                base_audio, base_sr = self._synthesize_gpt_sovits(text)
+            elif engine == "voicevox":
+                base_audio, base_sr = self._synthesize_voicevox(text)
+            else:
+                base_audio, base_sr = self._synthesize_piper(text)
+        elif engine == "gpt-sovits":
             base_audio, base_sr = self._synthesize_gpt_sovits(text)
         elif engine == "voicevox":
             base_audio, base_sr = self._synthesize_voicevox(text)
@@ -831,7 +851,7 @@ class AnimeVoicePipeline:
         tts_ms = (time.perf_counter() - t_tts0) * 1000.0
 
         # Stage 2: RVC ONNX GPU (dilewati otomatis jika tts_engine == "gpt-sovits")
-        if engine == "gpt-sovits":
+        if engine in ("gpt-sovits", "piper-onnx"):
             used_rvc = False
             final_audio = base_audio.astype(np.float32, copy=False)
             final_sr = base_sr

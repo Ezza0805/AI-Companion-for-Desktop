@@ -388,6 +388,9 @@ class JsApi:
         return self.get_settings()
 
 
+
+        return {'ok': True, 'audio_b64': base64.b64encode(wav).decode('ascii')}
+
     def _resolve_brain(self):
         for attr in ('brain', '_brain'):
             b = getattr(self, attr, None)
@@ -410,6 +413,33 @@ class JsApi:
 
     def test_gemini_connection(self) -> dict:
         return self._resolve_brain().test_gemini_connection()
+
+    def get_piper_onnx_status(self) -> dict:
+        from core.piper_engine import get_onnx_tts_manager
+        return get_onnx_tts_manager().get_status()
+
+    def select_piper_onnx_model(self, model_id: str) -> dict:
+        from core.piper_engine import get_onnx_tts_manager
+        return get_onnx_tts_manager().select_model(model_id)
+
+    def download_piper_onnx_model(self, model_id: str) -> dict:
+        from core.piper_engine import get_onnx_tts_manager
+        return get_onnx_tts_manager().download_preset(model_id)
+
+    def set_tts_piper_mode(self, enabled: bool) -> dict:
+        import os
+        os.environ['VTUBER_TTS_PIPER'] = '1' if enabled else '0'
+        from core.piper_engine import get_onnx_tts_manager
+        return {'ok': True, 'piper': enabled, 'status': get_onnx_tts_manager().get_status()}
+
+    def test_piper_onnx_voice(self) -> dict:
+        import base64
+        from core.piper_engine import get_onnx_tts_manager
+        mgr = get_onnx_tts_manager()
+        wav = mgr.synthesize_wav('こんにちは、今日もよろしくね！', 'Halo, senang bisa ngobrol sama kamu hari ini!')
+        if not wav:
+            return {'ok': False, 'message': 'Model ONNX belum diunduh atau gagal dimuat.'}
+        return {'ok': True, 'audio_b64': base64.b64encode(wav).decode('ascii')}
 
 
     def save_stage_background(self, filename: str, data_url: str) -> dict:

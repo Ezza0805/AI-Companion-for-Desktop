@@ -58,7 +58,8 @@ OUTPUT_DIR = DIST_DIR / APP_NAME
 # Folder kosong yang dibuat di output `dist/<app>/`
 EMPTY_DIRS = (
     "bin/piper",
-    "models/piper",
+    "models/piper",               # NOTE: `models/piper/`, NOT `model/piper/`
+    "models/gpt_sovits",          # GPT-SoVITS reference audio (+ any local assets)
     "models/rvc",
     "resources/web/model",
     "data",                       # Tahap 7: memori SQLite (companion_memory.db dibuat runtime)
@@ -224,6 +225,62 @@ def _copy_env_example(out: Path) -> None:
         shutil.copy2(ENV_EXAMPLE, out / ".env.example")
     else:
         (out / ".env.example").write_text("# salin menjadi .env\n", encoding="utf-8")
+    # Provide a ready-to-edit `.env` without overwriting an existing user config.
+    env_dst = out / ".env"
+    if not env_dst.exists():
+        if ENV_EXAMPLE.is_file():
+            shutil.copy2(ENV_EXAMPLE, env_dst)
+        else:
+            env_dst.write_text("# konfigurasi\n", encoding="utf-8")
+
+
+def _copy_local_piper_models(out: Path) -> None:
+    """
+    Copy `models/piper/piper_state.json`, local ONNX voices, `.onnx.json`, and
+    any Kokoro/Piper local data shipped beside the source project, if present.
+
+    Large model files are optional; empty `models/piper/` folders are still created.
+    Source `.env` secrets are never copied; `.env.example` is provided instead,
+    while `.env` is created only when missing (for first run).
+    """
+    src_dir = PROJECT_ROOT / "models" / "piper"
+    dst_dir = out / "models" / "piper"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    if not src_dir.is_dir():
+        return
+
+    for item in src_dir.rglob("*"):
+        if not item.is_file():
+            continue
+        name = item.name
+        lower = name.lower()
+        rel = item.relative_to(src_dir)
+        target = dst_dir / rel
+
+        # State + Piper/Kokoro local model payloads. (No secrets in models/piper.)
+        keep = (
+            lower == "piper_state.json"
+            or lower.endswith(".onnx")
+            or lower.endswith(".onnx.json")
+            or lower.endswith(".json") and lower.startswith("kokoro")
+            or lower in ("voices-v1.0.bin", "kokoro-v1.0.int8.onnx", "kokoro-v1.0.onnx")
+            or lower.endswith(".bin") and "kokoro" in lower
+            or lower.endswith(".bin") and lower == "voices-v1.0.bin"
+        )
+        if not keep:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copy2(item, target)
+        except OSError as exc:
+            print(f"[WARN] Gagal menyalin {rel}: {exc}")
+
+    state_dst = dst_dir / "piper_state.json"
+    if not state_dst.exists():
+        try:
+            state_dst.write_text("{\n  \"selected_model\": \"\"\n}\n", encoding="utf-8")
+        except OSError:
+            pass
 
 
 def _write_readme_deploy(out: Path) -> None:
@@ -288,32 +345,60 @@ def build_pyinstaller_args(web_src: Path) -> list[str]:
         "--add-data", _add_data_spec(web_src, "resources/web"),
     ]
 
-    # Bantu PyInstaller menemukan hidden imports umum.
+    # Bantu PyInstaller menemukan hidden imports umum & modul dinamis.
     for hidden in (
+        # ---- Core ----
         "core", "core.paths", "core.llm", "core.stt", "core.voice", "core.avatar",
-        "core.memory", "core.vision", "core.paths",
+        "core.memory", "core.vision", "core.piper_engine",
+        # ---- UI ----
         "ui", "ui.app_window", "ui.tray", "ui.hotkeys",
-        "webview", "webview.platforms", "webview.platforms.edgechromium",
-        "sounddevice", "soundfile", "scipy", "scipy.signal",
-        "numpy", "onnxruntime", "httpx", "pydantic", "dotenv", "loguru",
-        "silero_vad", "faster_whisper", "ctranslate2",
-        # Tahap 7
-        "pystray", "pystray.icon", "PIL", "PIL.Image", "PIL.ImageDraw", "PIL.ImageGrab",
-        "mss", "sqlite3",
+        # ---- PyWebView ----
+        "webview", "webview.platforms", "webview.platforms.edgechromium", "webview.platforms.cef",
+        "webview.platforms.qt", "webview.platforms.gtk", "webview.platforms.cocoa",
+        # ---- Audio / DSP ----
+        "sounddevice", "soundfile", "scipy", "scipy.signal", "scipy._lib",
+        "numpy", "kokoro_onnx", "onnxruntime", "onnxruntime.capi",
+        # ---- STT / Local TTS ----
+        "faster_whisper", "faster_whisper.transcribe", "ctranslate2",
+        "silero_vad", "silero_vad.data", "silero_vad.model", "silero_vad.utils_vad",
+        # ---- Piper / Kokoro dynamic TTS ----
+        "piper", "piper_tts", "piper_tts.voice",
+        # ---- LLM / Validation / Config / Logging ----
+        "httpx", "pydantic", "pydantic.deprecated", "pydantic.deprecated.decorator",
+        "pydantic_core", "dotenv", "loguru",
         # Hybrid LLM: Google AI Studio (google-genai)
-        "google",
-        "google.genai",
-        "google.genai.types",
+        "google", "google.genai", "google.genai.types", "google.genai.models",
+        "google.genai.errors", "google.genai.chats", "google.genai.files",
+        # ---- Companion UX ----
+        "pystray", "PIL", "PIL.Image", "PIL.ImageDraw", "PIL.ImageGrab",
+        "PIL.ImageOps", "PIL.ImageTk", "mss", "sqlite3",
     ):
         args += ["--hidden-import", hidden]
 
-    # onnxruntime-gpu membawa DLL; kumpulkan bila ada
-    args += ["--collect-all", "onnxruntime"]
-    args += ["--collect-all", "webview"]
-    args += ["--collect-all", "sounddevice"]
-    # Tahap 7
-    args += ["--collect-all", "pystray"]
-    args += ["--collect-all", "PIL"]
+    # Full package bundling: data files + native DLLs + dynamically loaded modules.
+    for package in (
+        "kokoro_onnx",
+        "onnxruntime",
+        "webview",
+        "sounddevice",
+        "soundfile",
+        "scipy",
+        "scipy.signal",
+        "faster_whisper",
+        "silero_vad",
+        "sounddevice",  # harmless duplicate guard for clarity
+        # PortAudio/PortMidi/libsndfile etc. shipped by sounddevice/soundfile wheels.
+        # pydantic / dotenv / loguru / google.genai are source-only; hidden imports
+        # above are sufficient, collect_all adds no harm if present.
+        "pydantic",
+        "dotenv",
+        "loguru",
+        "google.genai",
+        "mss",
+        "PIL",
+        "pystray",
+    ):
+        args += ["--collect-all", package]
 
     return args
 
@@ -359,6 +444,7 @@ def run_build(clean: bool = False, no_run: bool = False) -> int:
     _ensure_empty_dirs(out)
     _ensure_gitkeep_in_empty(out)
     _copy_env_example(out)
+    _copy_local_piper_models(out)      # models/piper/piper_state.json + local ONNX + Kokoro payloads
     _write_readme_deploy(out)
 
     # Pastikan aset web ada di SAMPING `.exe` (`<base>/resources/web`), bukan

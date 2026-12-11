@@ -1,0 +1,115 @@
+/* 3 Tombol Sejajar 1 Baris & Panel ONNX di Kartu TTS Engine */
+.vt-tts-3col-row {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: 4px !important;
+}
+
+.vt-tts-3col-row > button {
+  min-width: 0 !important;
+  width: 100% !important;
+  padding: 7px 2px !important;
+  font-size: 10.2px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+/* Saat mode Piper aktif, pastikan hanya tombol Piper yang menyala */
+body.vt-tts-piper-active .vt-tts-3col-row > button[data-vt-tts-role="gpt"],
+body.vt-tts-piper-active .vt-tts-3col-row > button[data-vt-tts-role="sub"] {
+  background: transparent !important;
+  background-image: none !important;
+  color: #94a3b8 !important;
+  box-shadow: none !important;
+  border-color: transparent !important;
+}
+
+body.vt-tts-piper-active #vt-btn-tts-piper {
+  background: linear-gradient(135deg, #6366f1, #7c3aed) !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35) !important;
+}
+
+.vt-piper-subpanel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vt-piper-subpanel.is-open {
+  display: flex;
+}
+
+.vt-piper-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vt-piper-select {
+  flex: 1 1 0%;
+  width: 0;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(11, 13, 22, 0.75);
+  color: #f8fafc;
+  font-size: 11.5px;
+  outline: none;
+}
+
+.vt-piper-select option {
+  background: #141726;
+  color: #f8fafc;
+}
+
+.vt-piper-actions {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+}
+
+.vt-piper-dl-btn,
+.vt-piper-test-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.vt-piper-dl-btn {
+  border: 1px solid rgba(129, 140, 248, 0.55);
+  background: linear-gradient(135deg, #6366f1, #7c3aed);
+  color: #ffffff;
+}
+
+.vt-piper-dl-btn.is-ready {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+.vt-piper-test-btn {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+}
+
+.vt-piper-test-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.vt-piper-msg {
+  font-size: 11px;
+  color: #94a3b8;
+  line-height: 1.35;
+}

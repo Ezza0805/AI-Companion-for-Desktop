@@ -15,7 +15,7 @@ Gunakan:
     from core.avatar import AvatarController
     avatar = AvatarController()
     avatar.set_emotion("senang")
-    avatar.show_subtitle("Jian", "Halo semua!")
+    avatar.show_subtitle("Jane Doe", "Halo semua!")
 """
 
 from __future__ import annotations
@@ -197,7 +197,7 @@ class AvatarController:
     def set_emotion(self, emotion: str) -> None:
         """
         Ubah ekspresi wajah karakter.
-        Mendukung seluruh 15 tag ekspresi Jian (fallback: netral).
+        Mendukung seluruh 15 tag ekspresi Jane Doe (fallback: netral).
         """
         normalized = str(emotion or "netral").strip().lower()
         normalized = _EMOTION_ALIASES.get(normalized, normalized)
@@ -405,3 +405,12 @@ class AvatarController:
             return
         url_js = json.dumps(str(model_url), ensure_ascii=False)
         self._eval_js(f"window.loadAvatarModel && window.loadAvatarModel({url_js});")
+
+    def set_character_profile(self, profile: dict[str, Any]) -> None:
+        """Ganti model Live2D + mode ekspresi di frontend secara sinkron."""
+        if not isinstance(profile, dict) or not profile:
+            return
+        payload = json.dumps(profile, ensure_ascii=False)
+        self._eval_js(
+            f"window.setCharacterProfile && window.setCharacterProfile({payload});"
+        )

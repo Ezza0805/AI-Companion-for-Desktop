@@ -14,7 +14,7 @@
   </script>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Jian — Live2D AI Desktop Companion</title>
+  <title>Jane Doe — Live2D AI Desktop Companion</title>
   <style>
     :root {
       --bg-root: #12151c;
@@ -914,6 +914,18 @@
           <div class="segmented" role="group" aria-label="LLM Provider">
             <button type="button" class="seg-btn active" id="btn-llm-hybrid" data-provider="hybrid">Hybrid Gemini</button>
             <button type="button" class="seg-btn" id="btn-llm-ollama" data-provider="ollama">Local Ollama</button>
+          </div>
+        </div>
+
+        <!-- Active Character (Live2D Model + Expression Mode + Voice) -->
+        <div class="setting-card">
+          <div class="setting-label-wrap">
+            <span class="setting-label">Character</span>
+            <span class="setting-hint" id="character-status-hint">Jane Doe · Model Expressions</span>
+          </div>
+          <div class="segmented" role="group" aria-label="Active Character">
+            <button type="button" class="seg-btn active" data-character="jane-doe">Jane Doe</button>
+            <button type="button" class="seg-btn" data-character="midori">Midori</button>
           </div>
         </div>
 

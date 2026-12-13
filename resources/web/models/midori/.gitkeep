@@ -1,0 +1,6 @@
+# Place Midori's Live2D files here:
+#   midori.model3.json
+#   midori.moc3
+#   midori.physics3.json
+#   midori.cdi3.json
+# (no .motion3.json / .exp3.json required; emotions use parameter_blend)

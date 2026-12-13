@@ -7,7 +7,7 @@ from PIL import Image
 Image.MAX_IMAGE_PIXELS = None
 
 src_dir = Path("resources/avatar/model")
-dst_dir = Path("resources/web/model")
+dst_dir = Path("resources/web/models/Jane-Doe")
 dst_tex = dst_dir / "textures"
 dst_tex.mkdir(parents=True, exist_ok=True)
 

@@ -1,7 +1,7 @@
 """
 ui/tray.py — System Tray Icon (pystray + Pillow) — Tahap 7
 ==========================================================
-Ikon *system tray* Windows dengan menu klik kanan untuk kontrol cepat Jian:
+Ikon *system tray* Windows dengan menu klik kanan untuk kontrol cepat Jane Doe:
 
   - Tampilkan / Sembunyikan Avatar   -> `toggle_visibility()`
   - Mute / Unmute Mikrofon           -> `toggle_mute()`
@@ -110,7 +110,7 @@ def _load_icon_image(size: int = 64) -> "Image.Image":
 class SystemTray:
     """System tray icon + menu (pystray) di thread daemon terpisah."""
 
-    def __init__(self, app: Any, title: str = "Jian", icon_size: int = 64) -> None:
+    def __init__(self, app: Any, title: str = "Jane Doe", icon_size: int = 64) -> None:
         self.app = app
         self.title = title
         self.icon_size = icon_size
@@ -132,7 +132,7 @@ class SystemTray:
 
         image = _load_icon_image(self.icon_size)
         self.icon = pystray.Icon(
-            name="jian-vtuber",
+            name="jane-doe-vtuber",
             icon=image,
             title=self.title,
             menu=self._build_menu(),

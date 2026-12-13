@@ -77,7 +77,10 @@ models/whisper/
 # --- Asset Berat & Proprietary (Live2D Model / Web Assets) ---
 # Abaikan isi folder model di avatar/ dan web/, tetap lacak .gitkeep & kode UI
 resources/avatar/model/
-resources/web/model/
+resources/web/models/*
+!resources/web/models/midori/
+resources/web/models/midori/*
+!resources/web/models/midori/.gitkeep
 !resources/avatar/.gitkeep
 !resources/web/.gitkeep
 

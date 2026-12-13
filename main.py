@@ -1,5 +1,5 @@
 """
-main.py — Entry Point: Jian 2D VTuber AI Assistant (Tahap 6: Orkestrasi Penuh)
+main.py — Entry Point: Jane Doe 2D VTuber AI Assistant (Tahap 6: Orkestrasi Penuh)
 ==============================================================================
 Menyatukan seluruh modul pipeline lokal (Hybrid CPU + GPU) dalam arsitektur
 thread-safe + asyncio:
@@ -33,7 +33,7 @@ Arsitektur threading:
         `Mic Muted` / `Siap` di `AvatarController`.
 
 Sliding window percakapan: `CharacterBrain` (`core/llm.py`) menyimpan system
-prompt persona Jian permanen di indeks ke-0 + `collections.deque(maxlen=
+prompt persona Jane Doe permanen di indeks ke-0 + `collections.deque(maxlen=
 MAX_HISTORY_TURNS * 2)` (default 10 pasang, `.env`-configurable).
 
 Jalankan:
@@ -70,6 +70,11 @@ if str(PROJECT_ROOT) not in sys.path:
 load_dotenv(dotenv_path=get_env_path(), override=False)
 
 from core.avatar import AvatarController  # noqa: E402
+from core.character_profiles import (  # noqa: E402
+    get_profile,
+    list_public_profiles,
+    load_character_profiles,
+)
 from core.llm import (  # noqa: E402
     BILINGUAL_SEPARATOR,
     VALID_EMOTIONS,
@@ -329,6 +334,18 @@ class VTuberAssistant:
         # ---- Nama karakter (label pembicara subtitle) ----
         self.character_name = _env_str_os("CHARACTER_NAME", DEFAULT_CHARACTER_NAME)
 
+        # ---- Profil karakter terpadu (Live2D + ekspresi + suara TTS + persona) ----
+        self.character_profiles = load_character_profiles(force=True)
+        configured_profile = _env_str_os("CHARACTER_PROFILE", "").strip()
+        self.active_character = get_profile(configured_profile or None).profile_id
+        # Profil eksplisit menang atas CHARACTER_NAME lama agar nama, persona,
+        # sapaan, model Live2D, dan suara selalu sinkron.
+        self._apply_character_profile(
+            self.active_character,
+            update_ui=False,
+            use_env_name=not bool(configured_profile),
+        )
+
         # ---- Terjemahan subtitle Jepang -> Bahasa Indonesia santai (paralel TTS) ----
         # SUBTITLE_TRANSLATOR=ollama -> terjemahan via server Ollama (model OLLAMA_TRANSLATOR_MODEL).
         # Nilai lain ("none"/"off"/kosong) -> nonaktifkan; subtitle asli tampil.
@@ -391,7 +408,7 @@ class VTuberAssistant:
             on_toggle_mute=self.toggle_mute,
             on_stop_speaking=self.stop_speaking,
             on_close=self._handle_close,
-            title="Jian — 2D VTuber AI Assistant",
+            title="Jane Doe — 2D VTuber AI Assistant",
             on_mode_changed=self._on_ui_mode_changed,
             on_get_settings=self.get_ui_settings,
             on_set_llm_provider=self.set_llm_provider,
@@ -399,6 +416,7 @@ class VTuberAssistant:
             on_set_vision=self.set_screen_vision,
             on_set_speech_speed=self.set_speech_speed,
             on_send_message=self.submit_chat_message,
+            on_set_character=self.set_character,
         )
         # Alias kompatibel: `JsApiBridge`
         self.js_api_bridge: JsApiBridge = self.window.api
@@ -546,7 +564,7 @@ class VTuberAssistant:
     # ------------------------------------------------------------------
 
     def _handle_close(self) -> None:
-        logger.info("Menutup Jian VTuber Assistant...")
+        logger.info("Menutup Jane Doe VTuber Assistant...")
         self._app_stop_event.set()
         self._listen_stop_event.set()
         self.interrupt_event.set()
@@ -591,6 +609,119 @@ class VTuberAssistant:
         if tray is not None and hasattr(tray, "refresh_menu"):
             tray.refresh_menu()
 
+    # ------------------------------------------------------------------
+    # Character Profile Controllers (Live2D + Expression + TTS)
+    # ------------------------------------------------------------------
+
+    def _apply_character_profile(
+        self,
+        profile_id: str,
+        *,
+        update_ui: bool = True,
+        use_env_name: bool = False,
+    ):
+        """Apply a character profile to voice, LLM label, and Live2D frontend."""
+        profile = get_profile(profile_id)
+        self.active_character = profile.profile_id
+
+        profile_name = str(
+            (profile.llm or {}).get("character_name") or profile.display_name
+        ).strip()
+        env_name = _env_str_os("CHARACTER_NAME", "")
+        self.character_name = env_name if (use_env_name and env_name) else profile_name
+
+        voice = getattr(self, "voice", None)
+        if voice is not None and hasattr(voice, "apply_character_tts"):
+            try:
+                voice.apply_character_tts(profile.tts_config())
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning(f"Gagal menerapkan profil suara {profile.profile_id}: {exc}")
+
+        brain = getattr(self, "brain", None)
+        profile_model = str((profile.llm or {}).get("ollama_model") or "").strip()
+        if brain is not None and profile_model:
+            env_model = os.environ.get("OLLAMA_MODEL", "").strip()
+            if not use_env_name or not env_model:
+                brain.model = profile_model
+
+        profile_prompt = str(getattr(profile, "system_prompt", "") or "").strip()
+        if brain is not None and profile_prompt:
+            apply_persona = getattr(brain, "apply_character_persona", None)
+            if callable(apply_persona):
+                try:
+                    apply_persona(profile_prompt, self.character_name)
+                except Exception as exc:  # pragma: no cover - defensive
+                    logger.warning(
+                        f"Gagal menerapkan persona {profile.profile_id}: {exc}"
+                    )
+            else:
+                brain.system_prompt = profile_prompt
+                brain.gemini_system_prompt = profile_prompt
+
+        os.environ["CHARACTER_PROFILE"] = profile.profile_id
+        if not use_env_name:
+            os.environ["CHARACTER_NAME"] = self.character_name
+
+        if update_ui:
+            avatar = getattr(self, "avatar", None)
+            if avatar is not None:
+                try:
+                    avatar.set_character_profile(profile.public_dict())
+                except Exception as exc:  # pragma: no cover - defensive
+                    logger.warning(f"Gagal mengganti model Live2D: {exc}")
+        return profile
+
+    def _character_greeting(self, profile=None) -> str:
+        """Sapaan awal sesuai profil aktif (fallback memakai nama pembicara)."""
+        if profile is None:
+            profile = get_profile(getattr(self, "active_character", None) or None)
+        greeting = str(getattr(profile, "greeting", "") or "").strip()
+        if greeting:
+            return greeting
+        return f"Halo! Aku {self._speaker_name()}, siap nemenin kamu ngobrol hari ini~"
+
+    def _announce_character_greeting(self, profile=None) -> str:
+        """Tampilkan sapaan karakter aktif di subtitle + chat log."""
+        greeting = self._character_greeting(profile)
+        avatar = getattr(self, "avatar", None)
+        if avatar is None or not greeting:
+            return greeting
+        try:
+            avatar.set_emotion("sapa")
+            avatar.show_subtitle(self._speaker_name(), greeting)
+            avatar.add_chat_entry(
+                "assistant", self._speaker_name(), greeting, "", "sapa"
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning(f"Gagal menampilkan sapaan karakter: {exc}")
+        return greeting
+
+    def set_character(self, character_id: str) -> dict[str, object]:
+        """Switch Live2D model, expression mode, TTS voice, and LLM persona."""
+        profile = self._apply_character_profile(character_id, update_ui=True)
+
+        voice = getattr(self, "voice", None)
+        if (
+            voice is not None
+            and bool(getattr(self, "tts_enabled", True))
+            and not getattr(voice, "_loaded", False)
+        ):
+            try:
+                voice.load()
+                self._piper_available = bool(getattr(voice, "is_ready", False))
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning(f"Gagal memuat pipeline suara karakter baru: {exc}")
+
+        self._announce_character_greeting(profile)
+
+        logger.info(
+            f"Karakter aktif: {profile.display_name} "
+            f"({profile.profile_id}) | mode={profile.expression_mode}"
+        )
+        settings = self.get_ui_settings()
+        self.avatar.sync_settings(settings)
+        return settings
+
     def get_ui_settings(self) -> dict[str, object]:
         """Return live backend settings snapshot for the Windowed Mode sidebar."""
         brain = getattr(self, "brain", None)
@@ -618,6 +749,7 @@ class VTuberAssistant:
         else:
             raw_speed = float(getattr(voice, "gpt_sovits_speed", 0.95) or 0.95)
         speed = max(0.8, min(1.2, round(raw_speed, 2)))
+        active_profile = get_profile(getattr(self, "active_character", None) or None)
 
         return {
             "mic_listening": not self.is_muted,
@@ -635,6 +767,10 @@ class VTuberAssistant:
             "screen_vision": bool(getattr(self, "enable_vision", False)),
             "speech_speed": speed,
             "character_name": self._speaker_name(),
+            "active_character": active_profile.profile_id,
+            "active_character_name": active_profile.display_name,
+            "expression_mode": active_profile.expression_mode,
+            "characters": list_public_profiles(),
             "ui_mode": self.ui_mode,
         }
 
@@ -763,7 +899,7 @@ class VTuberAssistant:
         try:
             from ui.tray import SystemTray
 
-            self._tray = SystemTray(self, title="Jian")
+            self._tray = SystemTray(self, title="Jane Doe")
             self._tray.start()
         except Exception as e:
             logger.warning(f"System tray gagal dimulai: {e}")
@@ -898,11 +1034,8 @@ class VTuberAssistant:
                 "Respons fallback akan digunakan sampai Ollama aktif."
             )
 
-        greeting = "Halo! Aku Jian, siap nemenin kamu ngobrol hari ini~"
-        self.avatar.set_emotion("sapa")
         self.avatar.set_status(STATUS_READY)
-        self.avatar.show_subtitle(self._speaker_name(), greeting)
-        self.avatar.add_chat_entry("assistant", self._speaker_name(), greeting, "", "sapa")
+        self._announce_character_greeting()
         if hasattr(self, "get_ui_settings"):
             try:
                 self.avatar.sync_settings(self.get_ui_settings())
@@ -1034,11 +1167,16 @@ class VTuberAssistant:
     # ------------------------------------------------------------------
 
     def _speaker_name(self) -> str:
-        """Nama pembicara untuk subtitle (CHARACTER_NAME; fallback nama karakter)."""
+        """Nama pembicara untuk subtitle (selalu ikut karakter aktif)."""
         name = getattr(self, "character_name", None)
         if isinstance(name, str) and name.strip():
             return name.strip()
-        return "Jian"
+        profile = get_profile(getattr(self, "active_character", None) or None)
+        return str(
+            (profile.llm or {}).get("character_name")
+            or profile.display_name
+            or "Jane"
+        ).strip()
 
     def _next_subtitle_generation(self) -> int:
         gen = int(getattr(self, "_subtitle_generation", 0) or 0) + 1
@@ -1502,7 +1640,7 @@ class VTuberAssistant:
             return
 
         logger.info(
-            f"Loop percakapan Jian aktif. Sliding window: "
+            f"Loop percakapan Jane Doe aktif. Sliding window: "
             f"maxlen={self.brain.max_history} (MAX_HISTORY_TURNS={self.max_history_turns}), "
             f"system prompt permanen di indeks 0."
         )
@@ -1610,7 +1748,7 @@ class VTuberAssistant:
 # ---------------------------------------------------------------------------
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Jian — 2D VTuber AI Assistant")
+    parser = argparse.ArgumentParser(description="Jane Doe - 2D VTuber AI Assistant")
     parser.add_argument(
         "--text-only",
         action="store_true",
@@ -1636,7 +1774,7 @@ def main() -> None:
         colorize=True,
     )
 
-    logger.info(f"Memulai Jian — 2D VTuber AI Assistant... (base={PROJECT_ROOT})")
+    logger.info(f"Memulai Jane Doe - 2D VTuber AI Assistant... (base={PROJECT_ROOT})")
     assistant = VTuberAssistant(text_only=args.text_only)
     try:
         assistant.run(debug=args.debug)

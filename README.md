@@ -64,8 +64,21 @@ copy .env.example .env
 ### TTS & RVC
 `TTS_ENGINE=gpt-sovits`, `GPT_SOVITS_URL=http://127.0.0.1:9880`, `GPT_SOVITS_REF_AUDIO=models/gpt_sovits/jane_doe_ref.wav`, `GPT_SOVITS_REF_TEXT=...`, `GPT_SOVITS_REF_LANG=ja`, `GPT_SOVITS_TEXT_LANG=ja`, `GPT_SOVITS_SPEED=0.95`, `VOICEVOX_URL=http://127.0.0.1:50021`, `VOICEVOX_SPEAKER=3`, `VOICEVOX_SPEED=1.0`, `VOICEVOX_INTONATION=1.0`, `PIPER_EXE_PATH=bin/piper/piper.exe`, `PIPER_MODEL_PATH=models/piper/id_ID-news_tts-medium.onnx`, `PIPER_LENGTH_SCALE=1.0`, `AUDIO_OUTPUT_DEVICE=`, `USE_RVC=false`, `RVC_MODEL_PATH=models/rvc/karakter.onnx`, `RVC_HUBERT_PATH=models/rvc/hubert_base.onnx`, `RVC_RMVPE_PATH=models/rvc/rmvpe.onnx`, `RVC_PITCH_SHIFT=0.0`, `RVC_SAMPLE_RATE=40000`.
 
+### Profil Karakter (Live2D + Ekspresi + Suara)
+`CHARACTER_PROFILE=jane-doe` (default) atau `midori`; `AVATAR_MODEL_PATH=` *(kosong = ikut profil)*.
+Sumber kebenaran: `config/character_profiles.json` (dimuat oleh `core/character_profiles.py`). Satu profil mengikat **model Live2D**, **mode ekspresi**, **preset suara TTS**, **system prompt LLM**, **sapaan awal**, dan **framing model** sekaligus, sehingga memilih karakter di sidebar Settings langsung menyinkronkan semuanya.
+
+| Profil | Model | Mode ekspresi | Suara |
+|---|---|---|---|
+| `jane-doe` | `resources/web/models/Jane-Doe/jian.model3.json` | `model_expressions` (10 `.exp3.json`) | GPT-SoVITS `jane_doe_ref.wav`, VOICEVOX speaker 3 |
+| `midori` | `resources/web/models/midori/midori.model3.json` | `parameter_blend` (8 parameter Cubism) | GPT-SoVITS `midori_ref.wav`, VOICEVOX speaker 8 |
+
+`parameter_blend` memakai `ParamMouthForm`, `ParamEyeLSmile`, `ParamEyeRSmile`, `ParamBrowLY`, `ParamBrowRY`, `ParamBrowLAngle`, `ParamBrowRAngle`, `ParamCheek` — `ParamMouthOpenY` tidak disentuh agar lip-sync tetap akurat. Midori tidak memerlukan `.motion3.json` / `.exp3.json`.
+
+Framing Live2D dihitung otomatis dari bounding box mesh model (sekali per model, lalu di-cache agar tidak berosilasi mengikuti animasi) terhadap ukuran stage, lalu dikalibrasi per profil lewat `framing.scale_multiplier`, `framing.offset_x`, `framing.offset_y`, `framing.anchor_x`, `framing.anchor_y`, dan `framing.fit_mode` (`contain`/`height`/`width`). Nilai ini dipakai ulang saat window di-resize maupun saat berganti karakter. `system_prompt` + `greeting` tiap profil juga diterapkan ulang ke instance LLM (Gemini + Ollama, termasuk membersihkan riwayat percakapan karakter sebelumnya) dan chat log setiap kali karakter diganti, dengan format output bilingual `||` dan 15 tag emosi kanonik tetap sama.
+
 ### Interupsi, UI, Tahap 7
-`ENABLE_VOICE_BARGE_IN=false`/`BARGE_IN`, `BARGE_IN_ENERGY_THRESHOLD=0.02`, `BARGE_IN_VAD_THRESHOLD=0.6`, `WINDOW_WIDTH=380`, `WINDOW_HEIGHT=520`, `WINDOW_ALWAYS_ON_TOP=true`, `AVATAR_MODEL_PATH=...`, `ENABLE_CURSOR_TRACKING=true`, `HOTKEY_TOGGLE_MUTE=alt+m`, `HOTKEY_STOP_SPEAKING=alt+s`, `HOTKEY_TOGGLE_WINDOW=alt+h`, `PTT_MODE=false`, `PTT_HOTKEY=alt+space`, `ENABLE_LONG_TERM_MEMORY=true`, `ENABLE_VISION=false`.
+`ENABLE_VOICE_BARGE_IN=false`/`BARGE_IN`, `BARGE_IN_ENERGY_THRESHOLD=0.02`, `BARGE_IN_VAD_THRESHOLD=0.6`, `WINDOW_WIDTH=380`, `WINDOW_HEIGHT=520`, `WINDOW_ALWAYS_ON_TOP=true`, `AVATAR_MODEL_PATH=` *(kosong = ikut `CHARACTER_PROFILE`)*, `ENABLE_CURSOR_TRACKING=true`, `HOTKEY_TOGGLE_MUTE=alt+m`, `HOTKEY_STOP_SPEAKING=alt+s`, `HOTKEY_TOGGLE_WINDOW=alt+h`, `PTT_MODE=false`, `PTT_HOTKEY=alt+space`, `ENABLE_LONG_TERM_MEMORY=true`, `ENABLE_VISION=false`.
 
 Lihat `.env.example` untuk selengkapnya.
 
@@ -91,11 +104,15 @@ core/llm.py        # CharacterBrain; hybrid Gemini+Ollama; Streaming/Bilingual p
 core/voice.py      # GPT-SoVITS/VOICEVOX/Piper; RVC; playback RMS; stop
 core/stt.py        # LocalEar; Silero VAD + Faster-Whisper
 core/avatar.py     # AvatarController; Python->JS; subtitle; ekspresi; lip-sync
+core/character_profiles.py # Profil terpadu karakter (Live2D + ekspresi + TTS)
 core/memory.py     # CompanionMemory SQLite
 core/vision.py     # screen capture base64
 core/paths.py      # base dir dinamis (script & exe)
 ui/                # app_window.py, tray.py, hotkeys.py
 resources/web/     # index.html, avatar.js, Live2D model
+resources/web/models/Jane-Doe/ # jian.model3.json + .moc3 + textures + .exp3.json
+resources/web/models/midori/   # midori.model3.json + .moc3 + physics3/cdi3
+config/character_profiles.json # profil Jane Doe (default) & Midori
 models/ bin/piper/ data/ tests/
 Modelfile          # jane-doe-jp
 Modelfile.translator # jane-translator

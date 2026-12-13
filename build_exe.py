@@ -15,8 +15,10 @@ Konfigurasi build (PyInstaller):
     --add-data "resources/web;resources/web"   (salin aset web; kecualikan .bak & aset mentah besar)
 
 Setelah PyInstaller selesai, skrip menyalin ke `dist/Jian-VTuber-Assistant/`:
-    - `.env.example`
-    - struktur folder KOSONG: `bin/piper/`, `models/piper/`, `models/rvc/`, `resources/web/model/`
+    - `.env.example` (dan `.env` awal bila belum ada)
+    - `config/character_profiles.json` (profil Jane Doe / Midori)
+    - struktur folder KOSONG: `bin/piper/`, `models/piper/`, `models/gpt_sovits/`,
+      `models/rvc/`, `resources/web/models/Jane-Doe/`, `resources/web/models/midori/`
     - `README_DEPLOY.txt` (panduan singkat penempatan aset eksternal)
 dan membersihkan file `*.bak` yang mungkin ikut tersalin.
 
@@ -46,6 +48,8 @@ ENTRY_POINT = "main.py"
 PROJECT_ROOT = Path(__file__).resolve().parent
 
 RESOURCES_WEB = PROJECT_ROOT / "resources" / "web"
+CONFIG_DIR = PROJECT_ROOT / "config"
+CHARACTER_PROFILES = CONFIG_DIR / "character_profiles.json"
 ENV_EXAMPLE = PROJECT_ROOT / ".env.example"
 
 DIST_DIR = PROJECT_ROOT / "dist"
@@ -61,8 +65,10 @@ EMPTY_DIRS = (
     "models/piper",               # NOTE: `models/piper/`, NOT `model/piper/`
     "models/gpt_sovits",          # GPT-SoVITS reference audio (+ any local assets)
     "models/rvc",
-    "resources/web/model",
+    "resources/web/models/Jane-Doe",
+    "resources/web/models/midori",
     "data",                       # Tahap 7: memori SQLite (companion_memory.db dibuat runtime)
+    "config",                     # profil karakter (character_profiles.json)
 )
 
 # Ekstensi "aset mentah besar" & cadangan yang TIDAK ikut dibungkus.
@@ -88,7 +94,7 @@ DATA_SEP = ";" if os.name == "nt" else ":"
 
 README_DEPLOY = f"""\
 ================================================================================
- Jian VTuber AI Assistant — Panduan Deploy `.exe` (PyInstaller --onedir)
+ Jane Doe VTuber AI Assistant — Panduan Deploy `.exe` (PyInstaller --onedir)
 ================================================================================
 
 Struktur hasil build (folder ini):
@@ -97,9 +103,12 @@ Struktur hasil build (folder ini):
     {APP_NAME}.exe          <- jalankan ini (main thread UI pywebview / WebView2)
     _internal/              <- modul Python & dependency PyInstaller
     resources/web/          <- aset avatar Live2D + halaman Mini-HUD (sudah disertakan)
-    resources/web/model/    <- LETAKKAN model Live2D Anda di sini (kosong secara default)
+    resources/web/models/Jane-Doe/  <- model Live2D utama Jane Doe (.model3.json + .moc3 + textures)
+    resources/web/models/midori/    <- model Live2D Midori (parameter_blend; tanpa exp3/motion3)
+    config/                 <- character_profiles.json (profil karakter terpadu)
     bin/piper/              <- LETAKKAN `piper.exe` (+ DLL) di sini (kosong)
     models/piper/           <- LETAKKAN `id_ID-news_tts-medium.onnx` + `.onnx.json` (kosong)
+    models/gpt_sovits/      <- LETAKKAN audio referensi GPT-SoVITS (mis. jane_doe_ref.wav)
     models/rvc/             <- LETAKKAN model RVC `karakter.onnx`, `hubert_base.onnx`,
                                 `rmvpe.onnx` di sini (kosong; opsional bila USE_RVC=false)
     .env                    <- salin dari `.env.example`, sesuaikan; dicari di SAMPING `.exe`
@@ -114,9 +123,9 @@ Resolusi path runtime (core/paths.py `get_base_dir()`):
 Langkah minimal:
 
   1. Pasang Microsoft Edge WebView2 Runtime (Windows) untuk pywebview.
-  2. Ollama aktif di PC Server / lokal; `ollama create vtuber-gemma -f Modelfile`
+  2. Ollama aktif di PC Server / lokal; `ollama create jane-doe-jp -f Modelfile`
      lalu set `OLLAMA_BASE_URL` & `OLLAMA_MODEL` di `.env`.
-     (Jika Ollama mati, Jian memakai respons fallback terstruktur.)
+     (Jika Ollama mati, Jane Doe memakai respons fallback terstruktur.)
   3. Unduh Piper: https://github.com/rhasspy/piper/releases
      - letakkan `piper.exe` (+ DLL) -> `bin/piper/`
      - model suara Bahasa Indonesia `id_ID-news_tts-medium.onnx` + `.onnx.json`
@@ -126,9 +135,12 @@ Langkah minimal:
   4. (Opsional RVC anime voice) set `USE_RVC=true` + letakkan
        `karakter.onnx`, `hubert_base.onnx`, `rmvpe.onnx` -> `models/rvc/`
      dan pasang CUDA 12 + cuDNN untuk `onnxruntime-gpu`. Fallback otomatis ke Piper.
-  5. Model Live2D: letakkan `jian.model3.json` + `.moc3` + textures + `.exp3.json`
-     -> `resources/web/model/`, set `AVATAR_MODEL_PATH=resources/web/model/jian.model3.json`.
-     (Tanpa model, Jian memakai avatar animasi 2D fallback.)
+  5. Model Live2D: `resources/web/models/Jane-Doe/` sudah disertakan (Jane Doe).
+     Untuk Midori, letakkan `midori.model3.json` + `.moc3` + `physics3/cdi3`
+     -> `resources/web/models/midori/` (mode parameter_blend, tanpa exp3/motion3).
+     Pilih karakter dari sidebar Settings atau set `CHARACTER_PROFILE=jane-doe|midori`.
+     AVATAR_MODEL_PATH opsional; jika kosong, profil karakter menentukan model.
+     (Tanpa model, aplikasi memakai avatar animasi 2D fallback.)
   6. Salin `.env.example` -> `.env`, sesuaikan `MAX_HISTORY_TURNS`,
      `ENABLE_VOICE_BARGE_IN`, `VAD_THRESHOLD`, dll.
   7. Jalankan `{APP_NAME}.exe`. Mini-HUD: `Mendengarkan...`/`Berpikir...`/`Bicara...`,
@@ -136,7 +148,7 @@ Langkah minimal:
 
 Interupsi (barge-in):
   - Tombol HUD `Stop Suara` -> potong ucapan seketika (interrupt_event + sd.stop()).
-  - Opsional `ENABLE_VOICE_BARGE_IN=true` -> bicara saat Jian berbicara untuk menginterupsi.
+  - Opsional `ENABLE_VOICE_BARGE_IN=true` -> bicara saat Jane Doe berbicara untuk menginterupsi.
 
 Kebutuhan sistem: Windows 10/11, WebView2, (GPU NVIDIA + CUDA 12 untuk RVC, opsional).
 Generated by build_exe.py.
@@ -234,6 +246,16 @@ def _copy_env_example(out: Path) -> None:
             env_dst.write_text("# konfigurasi\n", encoding="utf-8")
 
 
+def _copy_character_profiles(out: Path) -> None:
+    """Copy `config/character_profiles.json` beside the `.exe` (runtime config)."""
+    dst = out / "config" / "character_profiles.json"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if CHARACTER_PROFILES.is_file():
+        shutil.copy2(CHARACTER_PROFILES, dst)
+    elif not dst.exists():
+        dst.write_text('{"default": "jane-doe", "profiles": {}}\n', encoding="utf-8")
+
+
 def _copy_local_piper_models(out: Path) -> None:
     """
     Copy `models/piper/piper_state.json`, local ONNX voices, `.onnx.json`, and
@@ -293,8 +315,8 @@ def _publish_web_assets(out: Path) -> None:
 
     PyInstaller `--onedir` menaruh `--add-data` di dalam `_internal/`; runtime
     `core.paths.get_base_dir()` = `sys.executable.parent`. Salinan ini memastikan
-    `resources/web` ditemukan di `<base>/resources/web`. Folder `model/` kosong
-    dipertahankan (pencarian `sys._MEIPASS`/`_internal` tetap ada sebagai fallback).
+    `resources/web` (termasuk `models/Jane-Doe/` & `models/midori/`) ditemukan di
+    `<base>/resources/web`. Pencarian `sys._MEIPASS`/`_internal` tetap ada sebagai fallback.
     """
     web_src = out / "_internal" / "resources" / "web"
     if not web_src.is_dir():
@@ -344,12 +366,14 @@ def build_pyinstaller_args(web_src: Path) -> list[str]:
         # sertakan aset web (sudah difilter .bak + aset mentah besar)
         "--add-data", _add_data_spec(web_src, "resources/web"),
     ]
+    if CONFIG_DIR.is_dir():
+        args += ["--add-data", _add_data_spec(CONFIG_DIR, "config")]
 
     # Bantu PyInstaller menemukan hidden imports umum & modul dinamis.
     for hidden in (
         # ---- Core ----
         "core", "core.paths", "core.llm", "core.stt", "core.voice", "core.avatar",
-        "core.memory", "core.vision", "core.piper_engine",
+        "core.memory", "core.vision", "core.piper_engine", "core.character_profiles",
         # ---- UI ----
         "ui", "ui.app_window", "ui.tray", "ui.hotkeys",
         # ---- PyWebView ----
@@ -444,6 +468,7 @@ def run_build(clean: bool = False, no_run: bool = False) -> int:
     _ensure_empty_dirs(out)
     _ensure_gitkeep_in_empty(out)
     _copy_env_example(out)
+    _copy_character_profiles(out)      # config/character_profiles.json (Jane Doe / Midori)
     _copy_local_piper_models(out)      # models/piper/piper_state.json + local ONNX + Kokoro payloads
     _write_readme_deploy(out)
 

@@ -66,20 +66,31 @@ load_dotenv(dotenv_path=_ENV_PATH, override=True)
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _clean_env_value(raw: str | None) -> str:
+    """Trim whitespace and a single matching pair of surrounding quotes."""
+    if raw is None:
+        return ""
+    value = str(raw).strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1].strip()
+    return value
+
+
 def _env_str(key: str, default: str) -> str:
-    return os.environ.get(key, default).strip()
+    value = _clean_env_value(os.environ.get(key))
+    return value if value else str(default).strip()
 
 
 def _env_float(key: str, default: float) -> float:
     try:
-        return float(os.environ.get(key, default))
+        return float(_clean_env_value(os.environ.get(key)))
     except (ValueError, TypeError):
         return default
 
 
 def _env_int(key: str, default: int) -> int:
     try:
-        return int(os.environ.get(key, default))
+        return int(_clean_env_value(os.environ.get(key)))
     except (ValueError, TypeError):
         return default
 
@@ -88,12 +99,11 @@ def _env_bool(key: str, default: bool) -> bool:
     raw = os.environ.get(key)
     if raw is None:
         return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+    return _clean_env_value(raw).lower() in ("1", "true", "yes", "on")
 
 
 def _env_key(key: str) -> str:
-    raw = os.environ.get(key)
-    return raw.strip() if raw else ""
+    return _clean_env_value(os.environ.get(key))
 
 
 def _safe_response_text(resp: "httpx.Response", limit: int = 200) -> str:
@@ -945,6 +955,37 @@ class CharacterBrain:
         )
         return self.get_llm_status()
 
+    def apply_character_persona(
+        self,
+        system_prompt: str,
+        character_name: str = "",
+    ) -> None:
+        """Terapkan persona karakter aktif ke Gemini + fallback Ollama.
+
+        System prompt profil harus tetap mempertahankan format bilingual
+        `[tag] 日本語 || Bahasa Indonesia` dan 15 tag emosi kanonik.
+        """
+        prompt = str(system_prompt or "").strip()
+        if prompt:
+            self.system_prompt = prompt
+            self.gemini_system_prompt = prompt
+            # Prompt profil adalah sumber kebenaran: paksa jalur Ollama memakai
+            # system prompt ini (bukan blok SYSTEM Modelfile yang selalu Jane),
+            # dan buang riwayat percakapan karakter sebelumnya agar persona
+            # lama tidak bocor ke respons karakter baru.
+            self.use_modelfile_system = False
+            try:
+                self.chat_history.clear()
+            except Exception:
+                pass
+        if character_name:
+            self.character_name = str(character_name).strip()
+        logger.debug(
+            "Persona karakter diperbarui: "
+            f"name={getattr(self, 'character_name', '')!r} "
+            f"prompt_len={len(prompt)}"
+        )
+
     @staticmethod
     def _mask_api_key(key: str) -> str:
         k = str(key or "").strip()
@@ -1318,6 +1359,9 @@ class CharacterBrain:
             elif role != "user":
                 continue
             contents.append({"role": role, "parts": [{"text": content}]})
+        # Gemini requires the first conversational turn to be `user`.
+        while contents and contents[0].get("role") != "user":
+            contents.pop(0)
         contents.append({"role": "user", "parts": [{"text": user_text.strip()}]})
         return contents
 

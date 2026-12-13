@@ -372,6 +372,67 @@ class AnimeVoicePipeline:
         except ValueError:
             return raw
 
+    def apply_character_tts(self, tts_config: dict[str, object]) -> None:
+        """
+        Terapkan preset suara dari profil karakter aktif secara sinkron.
+
+        Hanya atribut TTS yang berubah; sesi ONNX/RVC yang sudah dimuat tidak
+        di-reload agar pergantian karakter tetap instan. Pemanggilan
+        `synthesize()` berikutnya otomatis memakai model/referensi baru.
+        """
+        if not isinstance(tts_config, dict) or not tts_config:
+            return
+
+        previous_engine = self._normalize_engine(self.tts_engine)
+        engine = tts_config.get("engine")
+        engine_changed = False
+        if engine:
+            self.tts_engine = self._normalize_engine(str(engine))
+            engine_changed = self.tts_engine != previous_engine
+
+        ref_audio = tts_config.get("gpt_sovits_ref_audio")
+        if ref_audio:
+            self.gpt_sovits_ref_audio = _resolve_path(str(ref_audio))
+        if "gpt_sovits_ref_text" in tts_config:
+            self.gpt_sovits_ref_text = str(tts_config.get("gpt_sovits_ref_text") or "")
+        if tts_config.get("gpt_sovits_ref_lang"):
+            self.gpt_sovits_ref_lang = str(tts_config["gpt_sovits_ref_lang"])
+        if tts_config.get("gpt_sovits_text_lang"):
+            self.gpt_sovits_text_lang = str(tts_config["gpt_sovits_text_lang"])
+        if tts_config.get("gpt_sovits_speed") is not None:
+            try:
+                self.gpt_sovits_speed = float(tts_config["gpt_sovits_speed"])
+            except (TypeError, ValueError):
+                pass
+
+        if tts_config.get("voicevox_speaker") is not None:
+            try:
+                self.voicevox_speaker = int(tts_config["voicevox_speaker"])
+            except (TypeError, ValueError):
+                pass
+
+        if tts_config.get("piper_model_path"):
+            self.piper_model_path = _resolve_path(str(tts_config["piper_model_path"]))
+            self.piper_sample_rate = self._read_piper_sample_rate()
+        if tts_config.get("piper_length_scale") is not None:
+            try:
+                self.length_scale = float(tts_config["piper_length_scale"])
+            except (TypeError, ValueError):
+                pass
+
+        # Hanya engine yang berubah butuh inisialisasi ulang; pergantian karakter
+        # dengan engine sama (mis. Jane Doe -> Midori, keduanya gpt-sovits) cukup
+        # mengganti ref audio/speaker dan tidak me-reload sesi ONNX.
+        if engine_changed:
+            self._loaded = False
+
+        logger.info(
+            f"Profil suara diterapkan: engine={self.tts_engine} | "
+            f"gpt_ref={self.gpt_sovits_ref_audio.name} | "
+            f"voicevox_speaker={self.voicevox_speaker} | "
+            f"piper={self.piper_model_path.name}"
+        )
+
     # ------------------------------------------------------------------
     # Properties & Lip-Sync Amplitude Helpers
     # ------------------------------------------------------------------

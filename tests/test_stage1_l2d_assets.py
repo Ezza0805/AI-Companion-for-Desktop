@@ -1,8 +1,9 @@
 """
-tests/test_stage1_l2d_assets.py — Pre-flight Check Aset Live2D (简)
-==================================================================
-Memverifikasi keberadaan dan kelengkapan aset model Live2D `简` serta
-file pendukung renderer sebelum tahap integrasi UI dijalankan.
+tests/test_stage1_l2d_assets.py — Pre-flight Check Aset Live2D (Jane Doe)
+=========================================================================
+Memverifikasi keberadaan dan kelengkapan aset model Live2D Jane Doe
+(`resources/web/models/Jane-Doe`) serta file pendukung renderer sebelum
+integrasi UI dijalankan.
 
 Jalankan:
     python tests/test_stage1_l2d_assets.py
@@ -19,7 +20,7 @@ import os
 import sys
 from pathlib import Path
 
-# Pastikan stdout mendukung karakter UTF-8 (简, nama file Mandarin) di Windows
+# Pastikan stdout mendukung karakter UTF-8 di Windows.
 if hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -28,23 +29,25 @@ if hasattr(sys.stdout, "reconfigure"):
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 AVATAR_DIR = PROJECT_ROOT / "resources" / "avatar"
-MODEL_DIR = AVATAR_DIR / "model"
-MODEL_JSON_PATH = MODEL_DIR / "简.model3.json"
+MODEL_DIR = PROJECT_ROOT / "resources" / "web" / "models" / "Jane-Doe"
+MODEL_JSON_PATH = MODEL_DIR / "jian.model3.json"
 
 EXPECTED_EXPRESSIONS: list[str] = [
-    "脸黑.exp3.json",
-    "脸红.exp3.json",
-    "血.exp3.json",
-    "生气.exp3.json",
-    "星星眼.exp3.json",
-    "白眼.exp3.json",
-    "泪.exp3.json",
-    "爱心眼.exp3.json",
-    "右手.exp3.json",
-    "左手.exp3.json",
+    "cinta.exp3.json",
+    "kesal.exp3.json",
+    "malu.exp3.json",
+    "marah.exp3.json",
+    "mimisan.exp3.json",
+    "nangis.exp3.json",
+    "pikir.exp3.json",
+    "sapa.exp3.json",
+    "senang.exp3.json",
+    "suram.exp3.json",
 ]
 
 EXPECTED_RENDERER_FILES: list[Path] = [
+    PROJECT_ROOT / "resources" / "web" / "index.html",
+    PROJECT_ROOT / "resources" / "web" / "avatar.js",
     AVATAR_DIR / "index.html",
     AVATAR_DIR / "avatar_bridge.js",
 ]
@@ -97,11 +100,11 @@ def verify_live2d_assets() -> int:
 
     print()
     print(SEP2)
-    print("  Pre-Flight Check Aset Model Live2D: 简")
+    print("  Pre-Flight Check Aset Model Live2D: Jane Doe")
     print(f"  Project root: {PROJECT_ROOT}")
     print(SEP2)
 
-    # ── 1. Direktori model & file utama 简.model3.json ─────────────────────
+    # ── 1. Direktori model & file utama jian.model3.json ──────────────────
     print(f"\n{SEP}")
     print("  1. Direktori & File Utama Model")
     print(SEP)
@@ -124,7 +127,7 @@ def verify_live2d_assets() -> int:
     else:
         report.record_missing("Model Manifest", MODEL_JSON_PATH)
 
-    # ── 2. Verifikasi seluruh FileReferences di dalam 简.model3.json ───────
+    # ── 2. Verifikasi seluruh FileReferences di dalam jian.model3.json ────
     print(f"\n{SEP}")
     print("  2. Referensi Aset (FileReferences)")
     print(SEP)
@@ -140,7 +143,7 @@ def verify_live2d_assets() -> int:
             moc_path = MODEL_DIR / moc_rel
             report.check_file("Moc Mesh", moc_path, min_bytes=0)
         else:
-            report.record_missing("Moc Mesh", MODEL_DIR / "简.moc3", "key 'Moc' tidak ditemukan di JSON")
+            report.record_missing("Moc Mesh", MODEL_DIR / "jian.moc3", "key 'Moc' tidak ditemukan di JSON")
 
         # 2b. Textures (list PNG)
         textures = file_refs.get("Textures", [])
@@ -149,7 +152,7 @@ def verify_live2d_assets() -> int:
                 tex_path = MODEL_DIR / str(tex_rel)
                 report.check_file(f"Texture #{idx}", tex_path)
         else:
-            report.record_missing("Textures", MODEL_DIR / "简.2048", "list 'Textures' kosong di JSON")
+            report.record_missing("Textures", MODEL_DIR / "textures", "list 'Textures' kosong di JSON")
 
         # 2c. Expressions (list 10 ekspresi)
         expressions = file_refs.get("Expressions", [])
@@ -199,8 +202,8 @@ def verify_live2d_assets() -> int:
         if "Scene1.motion3.json" not in seen_motion_files:
             report.check_file("Motion (Expected)", MODEL_DIR / "Scene1.motion3.json")
     else:
-        # Fallback pengecekan file wajib jika 简.model3.json belum ada / gagal parse
-        report.check_file("Moc Mesh", MODEL_DIR / "简.moc3", min_bytes=0)
+        # Fallback pengecekan file wajib jika jian.model3.json belum ada / gagal parse
+        report.check_file("Moc Mesh", MODEL_DIR / "jian.moc3", min_bytes=0)
         for expected_exp in EXPECTED_EXPRESSIONS:
             report.check_file("Expr (Expected)", MODEL_DIR / expected_exp)
         report.check_file("Motion (Expected)", MODEL_DIR / "Scene1.motion3.json")
@@ -228,7 +231,7 @@ def verify_live2d_assets() -> int:
         print()
         return 1
 
-    print("\n  [PASS] Seluruh aset model Live2D `简` dan renderer siap digunakan!")
+    print("\n  [PASS] Seluruh aset model Live2D Jane Doe dan renderer siap digunakan!")
     print(SEP2)
     print()
     return 0

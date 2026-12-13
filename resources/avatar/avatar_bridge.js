@@ -62,7 +62,7 @@ async function initAvatar() {
     const maxTex = gl ? gl.getParameter(gl.MAX_TEXTURE_SIZE) : 0;
     console.log("[Live2D] WebGL MAX_TEXTURE_SIZE:", maxTex);
 
-    const modelUrl = encodeURI("./model/简.model3.json");
+    const modelUrl = encodeURI("../web/models/Jane-Doe/jian.model3.json");
     model = await Live2DModel.from(modelUrl, { autoInteract: false });
 
     const loadedTextures = model.internalModel.textures || [];

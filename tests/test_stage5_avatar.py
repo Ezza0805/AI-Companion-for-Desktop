@@ -1,11 +1,11 @@
 """
-tests/test_stage5_avatar.py – Pengujian Terintegrasi Avatar Stage 5 (model 简)
+tests/test_stage5_avatar.py – Pengujian Terintegrasi Avatar Stage 5 (model Jane Doe)
 =============================================================================
 Menguji secara terintegrasi:
 
   • rendering desktop transparan (frameless, transparent, shadow=False,
     easy_drag=False) via pywebview
-  • pergantian 14 preset ekspresi & gesture Live2D model `简`
+  • pergantian 14 preset ekspresi & gesture Live2D model `Jane Doe`
   • parameter VBridger (ParamSwitch21, ParamMouthX, ParamTongueOut,
     ParamCheekPuff, ParamMouthOpenY)
   • sinkronisasi bibir (lip-sync) `ParamMouthOpenY` dari sinyal audio sinus RMS
@@ -14,7 +14,7 @@ Alur eksekusi
 ─────────────
   [1] Pre-flight : verify_live2d_assets() dari tests/test_stage1_l2d_assets.py
                    → hentikan skrip sebelum membuka jendela grafis jika
-                     file model `简` belum lengkap
+                     file model `Jane Doe` belum lengkap
   [2] Init       : AvatarController(backend="pywebview")
   [3] Window     : create_avatar_window() → jendela transparan pywebview
   [4] Worker     : thread pengujian; tunggu sinyal `on_avatar_ready`
@@ -27,7 +27,7 @@ Alur eksekusi
   [8] Reset      : controller.reset() → kondisi `neutral`
   [9] Tutup      : jendela ditutup secara bersih
  [10] Event loop : webview.start(http_server=True, debug=False)
-                   (server HTTP lokal agar 简.model3.json & .exp3.json
+                   (server HTTP lokal agar jian.model3.json & .exp3.json
                     bebas pemblokiran CORS file lokal)
 
 Jalankan:
@@ -35,7 +35,7 @@ Jalankan:
 
 Exit code:
     0 → Semua tahap lulus
-    1 → Pre-flight gagal (aset model `简` belum lengkap)
+    1 → Pre-flight gagal (aset model `Jane Doe` belum lengkap)
     2 → Timeout menunggu jendela siap (on_avatar_ready)
     3 → Setidaknya satu pengujian gagal
 """
@@ -50,7 +50,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-# ─── Pastikan stdout UTF-8 (nama karakter Mandarin 简) di Windows ────────────
+# ─── Pastikan stdout UTF-8 (nama karakter Jane Doe) di Windows ────────────
 if hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -72,7 +72,7 @@ EXIT_TIMEOUT        = 2
 EXIT_TEST_FAIL      = 3
 
 # ─── Parameter ────────────────────────────────────────────────────────────────
-MODEL_NAME          = "简"            # model Live2D yang diuji
+MODEL_NAME          = "Jane Doe"            # model Live2D yang diuji
 READY_TIMEOUT_SEC   = 20.0           # controller.wait_until_ready(timeout=20.0)
 EXPR_DURATION_SEC   = 1.5            # durasi tiap ekspresi aktif (detik)
 LIPSYNC_TICK_MS     = 40.0           # controller.set_lip_sync() tiap 40 ms
@@ -93,23 +93,23 @@ SEP  = "─" * 68
 SEP2 = "═" * 68
 
 # ─────────────────────────────────────────────────────────────────────────────
-# STAGE 1 — DEFINISI 14 PRESET EKSPRESI & GESTURE MODEL 简
+# STAGE 1 — DEFINISI 14 PRESET EKSPRESI & GESTURE MODEL Jane Doe
 # ─────────────────────────────────────────────────────────────────────────────
 #   kind = "expression" → file `.exp3.json` (ekspresi wajah / pose tangan)
 #   kind = "vbridger"   → set parameter VBridger Cubism langsung
 #
 #   Ekspresi `.exp3.json` (8):
-#     happy    → senang   (星星眼.exp3.json)
-#     blush    → malu     (脸红.exp3.json)
-#     love     → cinta    (爱心眼.exp3.json)
-#     angry    → marah    (生气.exp3.json)
-#     gloomy   → suram    (脸黑.exp3.json)
-#     annoyed  → kesal    (白眼.exp3.json)
-#     cry      → nangis   (泪.exp3.json)
-#     nosebleed→ mimisan  (血.exp3.json)
+#     happy    → senang   (senang.exp3.json)
+#     blush    → malu     (malu.exp3.json)
+#     love     → cinta    (cinta.exp3.json)
+#     angry    → marah    (marah.exp3.json)
+#     gloomy   → suram    (suram.exp3.json)
+#     annoyed  → kesal    (kesal.exp3.json)
+#     cry      → nangis   (nangis.exp3.json)
+#     nosebleed→ mimisan  (mimisan.exp3.json)
 #   Pose tangan `.exp3.json` (2):
-#     hand_right→ sapa    (右手.exp3.json)
-#     hand_left → pikir   (左手.exp3.json)
+#     hand_right→ sapa    (sapa.exp3.json)
+#     hand_left → pikir   (pikir.exp3.json)
 #   Switch & parameter VBridger (4):
 #     shock    → ParamSwitch21 = 1.0
 #     smug     → ParamMouthX    = 1.0
@@ -120,26 +120,26 @@ SEP2 = "═" * 68
 EXPRESSION_PRESETS: list[dict[str, Any]] = [
     # ── Ekspresi wajah (.exp3.json) ──────────────────────────────────────────
     {"name": "happy",     "label": "星星眼 (happy)",     "kind": "expression",
-     "emotion": "senang",  "exp3": "星星眼.exp3.json"},
+     "emotion": "senang",  "exp3": "senang.exp3.json"},
     {"name": "blush",     "label": "脸红 (blush)",       "kind": "expression",
-     "emotion": "malu",    "exp3": "脸红.exp3.json"},
+     "emotion": "malu",    "exp3": "malu.exp3.json"},
     {"name": "love",      "label": "爱心眼 (love)",      "kind": "expression",
-     "emotion": "cinta",   "exp3": "爱心眼.exp3.json"},
+     "emotion": "cinta",   "exp3": "cinta.exp3.json"},
     {"name": "angry",     "label": "生气 (angry)",       "kind": "expression",
-     "emotion": "marah",   "exp3": "生气.exp3.json"},
+     "emotion": "marah",   "exp3": "marah.exp3.json"},
     {"name": "gloomy",    "label": "脸黑 (gloomy)",      "kind": "expression",
-     "emotion": "suram",   "exp3": "脸黑.exp3.json"},
+     "emotion": "suram",   "exp3": "suram.exp3.json"},
     {"name": "annoyed",   "label": "白眼 (annoyed)",     "kind": "expression",
-     "emotion": "kesal",   "exp3": "白眼.exp3.json"},
+     "emotion": "kesal",   "exp3": "kesal.exp3.json"},
     {"name": "cry",       "label": "泪 (cry)",           "kind": "expression",
-     "emotion": "nangis",  "exp3": "泪.exp3.json"},
+     "emotion": "nangis",  "exp3": "nangis.exp3.json"},
     {"name": "nosebleed", "label": "血 (nosebleed)",     "kind": "expression",
-     "emotion": "mimisan", "exp3": "血.exp3.json"},
+     "emotion": "mimisan", "exp3": "mimisan.exp3.json"},
     # ── Pose tangan (.exp3.json) ─────────────────────────────────────────────
     {"name": "hand_right", "label": "右手 (hand_right)", "kind": "expression",
-     "emotion": "sapa",    "exp3": "右手.exp3.json"},
+     "emotion": "sapa",    "exp3": "sapa.exp3.json"},
     {"name": "hand_left",  "label": "左手 (hand_left)",  "kind": "expression",
-     "emotion": "pikir",   "exp3": "左手.exp3.json"},
+     "emotion": "pikir",   "exp3": "pikir.exp3.json"},
     # ── Switch & parameter VBridger ──────────────────────────────────────────
     {"name": "shock",    "label": f"{PARAM_SWITCH_21} (shock)",  "kind": "vbridger",
      "param": PARAM_SWITCH_21,  "value": 1.0},
@@ -214,7 +214,7 @@ class JsApiBridge:
         self.controller = controller
 
     def on_avatar_ready(self, info=""):
-        print(f"[UI] Model Live2D '简' aktif ({info})")
+        print(f"[UI] Model Live2D 'Jane Doe' aktif ({info})")
         self.controller.mark_ready()
 
     def on_avatar_error(self, error_msg):
@@ -448,7 +448,7 @@ def _run_preflight() -> None:
     """
     Jalankan fungsi validasi aset `verify_live2d_assets()` dari
     tests/test_stage1_l2d_assets.py sebagai pre-flight check SEBELUM membuka
-    jendela grafis. Hentikan skrip (sys.exit) jika file model `简` belum lengkap.
+    jendela grafis. Hentikan skrip (sys.exit) jika file model `Jane Doe` belum lengkap.
     """
     print()
     print(SEP2)
@@ -478,9 +478,9 @@ def _run_preflight() -> None:
 
     if exit_code != 0:
         print()
-        print("  [ABORT] File model `简` belum lengkap – pengujian dihentikan.")
+        print("  [ABORT] File model `Jane Doe` belum lengkap – pengujian dihentikan.")
         print("         Jendela grafis TIDAK dibuka. Lengkapi aset Live2D:")
-        print(f"           resources/avatar/model/{MODEL_NAME}.model3.json (+ .moc3,")
+        print(f"           resources/web/models/Jane-Doe/jian.model3.json (+ .moc3,")
         print("           textures, *.exp3.json, Scene1.motion3.json)")
         print(SEP2)
         sys.exit(EXIT_PREFLIGHT_FAIL)

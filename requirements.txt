@@ -90,8 +90,11 @@ pytest>=8.0.0
 #   - Piper binary bin/piper/piper.exe + models/piper/id_ID-news_tts-medium.onnx(+json)
 #   - GPT-SoVITS ref audio models/gpt_sovits/jane_doe_ref.wav + REF_TEXT
 #   - RVC ONNX models/rvc/{karakter.onnx,hubert_base.onnx,rmvpe.onnx} + CUDA12/cuDNN (opsional)
-#   - Live2D `简`/jian: 简.model3.json + 简.moc3 + textures + *.exp3.json + Scene1.motion3.json
-#     (resources/avatar/model atau resources/web/model; AVATAR_MODEL_PATH)
+#   - Live2D Jane Doe: resources/web/models/Jane-Doe/jian.model3.json + jian.moc3
+#     + textures/ + 10 *.exp3.json + Scene1.motion3.json
+#   - Live2D Midori (opsional): resources/web/models/midori/midori.model3.json
+#     + .moc3 + physics3/cdi3 (mode parameter_blend, tanpa exp3/motion3)
+#     (pilih via CHARACTER_PROFILE / sidebar; AVATAR_MODEL_PATH opsional)
 #   - Microsoft Edge WebView2 Runtime (Windows, pywebview); webkitgtk/cocoa (Linux/macOS)
 #   - CUDA 12 + cuDNN (opsional untuk onnxruntime-gpu RVC); GPU NVIDIA (nvidia-smi)
 # ==============================================================================

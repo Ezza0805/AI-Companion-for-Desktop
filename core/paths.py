@@ -116,6 +116,16 @@ def get_bin_dir() -> Path:
     return resolve_path("bin")
 
 
+def get_config_dir() -> Path:
+    """Folder `config/` (profil karakter, konfigurasi non-rahasia)."""
+    return get_base_dir() / "config"
+
+
+def get_config_path(name: str) -> Path:
+    """Path file konfigurasi di `config/` (relatif terhadap base dir)."""
+    return get_config_dir() / name
+
+
 def get_env_path() -> Path:
     """Path file `.env` di samping root proyek / `.exe`."""
     return get_base_dir() / ".env"

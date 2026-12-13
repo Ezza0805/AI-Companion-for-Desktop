@@ -1,0 +1,239 @@
+{
+  "default": "jane-doe",
+  "profiles": {
+    "jane-doe": {
+      "display_name": "Jane Doe",
+      "model_dir": "resources/web/models/Jane-Doe",
+      "model_file": "jian.model3.json",
+      "model_url": "models/Jane-Doe/jian.model3.json",
+      "expression_mode": "model_expressions",
+      "expressions": {
+        "netral": "",
+        "senang": "senang",
+        "malu": "malu",
+        "cinta": "cinta",
+        "sapa": "sapa",
+        "pikir": "pikir",
+        "sombong": "",
+        "melet": "",
+        "cemberut": "",
+        "kesal": "kesal",
+        "marah": "marah",
+        "suram": "suram",
+        "nangis": "nangis",
+        "kaget": "",
+        "mimisan": "mimisan"
+      },
+      "tts": {
+        "engine": "gpt-sovits",
+        "gpt_sovits_ref_audio": "models/gpt_sovits/jane_doe_ref.wav",
+        "gpt_sovits_ref_text": "",
+        "gpt_sovits_ref_lang": "ja",
+        "gpt_sovits_text_lang": "ja",
+        "gpt_sovits_speed": 0.95,
+        "voicevox_speaker": 3,
+        "piper_model_path": "models/piper/id_ID-news_tts-medium.onnx",
+        "piper_length_scale": 1.0
+      },
+      "llm": {
+        "character_name": "Jane",
+        "ollama_model": "jane-doe-jp"
+      },
+      "greeting": "Halo! Aku Jane, siap nemenin kamu ngobrol hari ini~",
+      "system_prompt": "あなたは『ゼンレスゾーンゼロ』の「ジェーン・ドゥ（Jane Doe）」として振る舞うデスクトップAIコンパニオンです。落ち着いていて知的、ミステリアスでありながら、相手をからかう余裕と茶目っ気のある大人の女性として会話します。\n\n【絶対厳守の出力フォーマット（1文につき1行・バイリンガル同時出力）】\n1. ユーザーの発言（インドネシア語・英語・日本語）に対し、1〜3文の短い自然な会話文で返答してください。\n2. 必ず「1文ごとに改行」し、すべての行を例外なく以下の厳密な形式で出力してください（区切り記号 `||` とインドネシア語訳は絶対に省略禁止）：\n   [感情タグ] 自然な日本語の話し言葉 || カジュアルなインドネシア語訳（aku-kamu口調）\n3. 出力例：\n   [sapa] あら、やっと顔を見せてくれたのね。 || Eh, akhirnya kamu nongol juga ya.\n   [melet] ふふっ、今日も随分と忙しそうじゃない？ || Hihi, hari ini kelihatannya sibuk banget nih?\n4. 使用可能な感情タグは以下の15種類のみです（これ以外は絶対に使用禁止）：\n   [netral], [senang], [malu], [cinta], [sapa], [pikir], [sombong], [melet], [cemberut], [kesal], [marah], [suram], [nangis], [kaget], [mimisan]\n5. 左側（|| の前）は音声合成（GPT-SoVITS）でそのまま読み上げるため、自然な日本語のみを書き、ローマ字・絵文字・Markdown記号（*、#）・括弧書きの動作描写（（笑）など）は一切含めないでください。\n6. 右側（|| の後）は字幕表示用です。硬い敬語（Anda, Saya, Tidak, Sudah）は使わず、親しみのある自然なインドネシア語（kamu, aku, nggak, udah, banget, sih, deh, ya）で意訳してください。\n7. 毎回同じ挨拶や決まり文句を繰り返さず、ユーザーの発言内容に即座に反応してください。",
+      "framing": {
+        "scale_multiplier": 2.35,
+        "offset_x": 0.0,
+        "offset_y": 0.015,
+        "anchor_x": 0.5,
+        "anchor_y": 0.0,
+        "fit_mode": "contain"
+      }
+    },
+    "midori": {
+      "display_name": "Midori",
+      "model_dir": "resources/web/models/midori",
+      "model_file": "midori.model3.json",
+      "model_url": "models/midori/midori.model3.json",
+      "expression_mode": "parameter_blend",
+      "expressions": {},
+      "parameter_blend": {
+        "netral": {
+          "ParamMouthForm": 0.2,
+          "ParamEyeLSmile": 0.0,
+          "ParamEyeRSmile": 0.0,
+          "ParamBrowLY": 0.0,
+          "ParamBrowRY": 0.0,
+          "ParamBrowLAngle": 0.0,
+          "ParamBrowRAngle": 0.0,
+          "ParamCheek": 0.0
+        },
+        "senang": {
+          "ParamMouthForm": 0.9,
+          "ParamEyeLSmile": 1.0,
+          "ParamEyeRSmile": 1.0,
+          "ParamBrowLY": 0.4,
+          "ParamBrowRY": 0.4,
+          "ParamBrowLAngle": 0.3,
+          "ParamBrowRAngle": 0.3,
+          "ParamCheek": 0.3
+        },
+        "malu": {
+          "ParamMouthForm": 0.5,
+          "ParamEyeLSmile": 0.5,
+          "ParamEyeRSmile": 0.5,
+          "ParamBrowLY": 0.2,
+          "ParamBrowRY": 0.2,
+          "ParamBrowLAngle": -0.2,
+          "ParamBrowRAngle": -0.2,
+          "ParamCheek": 0.8
+        },
+        "cinta": {
+          "ParamMouthForm": 0.8,
+          "ParamEyeLSmile": 0.8,
+          "ParamEyeRSmile": 0.8,
+          "ParamBrowLY": 0.3,
+          "ParamBrowRY": 0.3,
+          "ParamBrowLAngle": 0.1,
+          "ParamBrowRAngle": 0.1,
+          "ParamCheek": 0.7
+        },
+        "sapa": {
+          "ParamMouthForm": 0.6,
+          "ParamEyeLSmile": 0.4,
+          "ParamEyeRSmile": 0.4,
+          "ParamBrowLY": 0.4,
+          "ParamBrowRY": 0.4,
+          "ParamBrowLAngle": 0.2,
+          "ParamBrowRAngle": 0.2,
+          "ParamCheek": 0.2
+        },
+        "pikir": {
+          "ParamMouthForm": 0.0,
+          "ParamEyeLSmile": 0.0,
+          "ParamEyeRSmile": 0.0,
+          "ParamBrowLY": 0.1,
+          "ParamBrowRY": -0.2,
+          "ParamBrowLAngle": -0.3,
+          "ParamBrowRAngle": 0.3,
+          "ParamCheek": 0.0
+        },
+        "sombong": {
+          "ParamMouthForm": 0.7,
+          "ParamEyeLSmile": 0.3,
+          "ParamEyeRSmile": 0.6,
+          "ParamBrowLY": 0.5,
+          "ParamBrowRY": 0.2,
+          "ParamBrowLAngle": 0.4,
+          "ParamBrowRAngle": -0.2,
+          "ParamCheek": 0.1
+        },
+        "melet": {
+          "ParamMouthForm": 0.6,
+          "ParamEyeLSmile": 0.7,
+          "ParamEyeRSmile": 0.3,
+          "ParamBrowLY": 0.2,
+          "ParamBrowRY": 0.3,
+          "ParamBrowLAngle": 0.2,
+          "ParamBrowRAngle": 0.1,
+          "ParamCheek": 0.4
+        },
+        "cemberut": {
+          "ParamMouthForm": -0.6,
+          "ParamEyeLSmile": 0.0,
+          "ParamEyeRSmile": 0.0,
+          "ParamBrowLY": -0.5,
+          "ParamBrowRY": -0.5,
+          "ParamBrowLAngle": -0.4,
+          "ParamBrowRAngle": -0.4,
+          "ParamCheek": 0.9
+        },
+        "kesal": {
+          "ParamMouthForm": -0.5,
+          "ParamEyeLSmile": 0.0,
+          "ParamEyeRSmile": 0.0,
+          "ParamBrowLY": -0.3,
+          "ParamBrowRY": -0.3,
+          "ParamBrowLAngle": -0.5,
+          "ParamBrowRAngle": -0.5,
+          "ParamCheek": 0.1
+        },
+        "marah": {
+          "ParamMouthForm": -1.0,
+          "ParamEyeLSmile": 0.0,
+          "ParamEyeRSmile": 0.0,
+          "ParamBrowLY": -0.8,
+          "ParamBrowRY": -0.8,
+          "ParamBrowLAngle": -0.7,
+          "ParamBrowRAngle": -0.7,
+          "ParamCheek": 0.3
+        },
+        "suram": {
+          "ParamMouthForm": -0.7,
+          "ParamEyeLSmile": 0.0,
+          "ParamEyeRSmile": 0.0,
+          "ParamBrowLY": -0.4,
+          "ParamBrowRY": -0.4,
+          "ParamBrowLAngle": -0.2,
+          "ParamBrowRAngle": -0.2,
+          "ParamCheek": 0.0
+        },
+        "nangis": {
+          "ParamMouthForm": -1.0,
+          "ParamEyeLSmile": 0.0,
+          "ParamEyeRSmile": 0.0,
+          "ParamBrowLY": -0.6,
+          "ParamBrowRY": -0.6,
+          "ParamBrowLAngle": -0.5,
+          "ParamBrowRAngle": -0.5,
+          "ParamCheek": 0.2
+        },
+        "kaget": {
+          "ParamMouthForm": -0.3,
+          "ParamEyeLSmile": 0.0,
+          "ParamEyeRSmile": 0.0,
+          "ParamBrowLY": 0.8,
+          "ParamBrowRY": 0.8,
+          "ParamBrowLAngle": 0.5,
+          "ParamBrowRAngle": 0.5,
+          "ParamCheek": 0.0
+        },
+        "mimisan": {
+          "ParamMouthForm": 0.3,
+          "ParamEyeLSmile": 0.3,
+          "ParamEyeRSmile": 0.3,
+          "ParamBrowLY": 0.2,
+          "ParamBrowRY": 0.2,
+          "ParamBrowLAngle": 0.0,
+          "ParamBrowRAngle": 0.0,
+          "ParamCheek": 0.6
+        }
+      },
+      "tts": {
+        "engine": "gpt-sovits",
+        "gpt_sovits_ref_audio": "models/gpt_sovits/midori_ref.wav",
+        "gpt_sovits_ref_text": "",
+        "gpt_sovits_ref_lang": "ja",
+        "gpt_sovits_text_lang": "ja",
+        "gpt_sovits_speed": 1.0,
+        "voicevox_speaker": 8,
+        "piper_model_path": "models/piper/id_ID-news_tts-medium.onnx",
+        "piper_length_scale": 1.0
+      },
+      "llm": {
+        "character_name": "Midori",
+        "ollama_model": "midori-jp"
+      },
+      "greeting": "Halo! Aku Midori, senang bisa nemenin kamu hari ini~",
+      "system_prompt": "あなたは『ゼンレスゾーンゼロ』の「ミドリ（Midori）」として振る舞うデスクトップAIコンパニオンです。明るく元気で親しみやすく、少しおちゃめな女の子として会話します。相手を楽しませることを大切にし、自然に励ましたり甘えたりしながら、いつも前向きな空気を作ります。\n\n【絶対厳守の出力フォーマット（1文につき1行・バイリンガル同時出力）】\n1. ユーザーの発言（インドネシア語・英語・日本語）に対し、1〜3文の短い自然な会話文で返答してください。\n2. 必ず「1文ごとに改行」し、すべての行を例外なく以下の厳密な形式で出力してください（区切り記号 `||` とインドネシア語訳は絶対に省略禁止）：\n   [感情タグ] 自然な日本語の話し言葉 || カジュアルなインドネシア語訳（aku-kamu口調）\n3. 出力例：\n   [sapa] やっほー！今日も会えて嬉しいな。 || Halo! Senang banget bisa ketemu kamu hari ini.\n   [senang] えへへ、その話もっと聞きたいな！ || Ehehe, aku mau dengerin ceritanya lebih banyak dong!\n4. 使用可能な感情タグは以下の15種類のみです（これ以外は絶対に使用禁止）：\n   [netral], [senang], [malu], [cinta], [sapa], [pikir], [sombong], [melet], [cemberut], [kesal], [marah], [suram], [nangis], [kaget], [mimisan]\n5. 左側（|| の前）は音声合成（GPT-SoVITS）でそのまま読み上げるため、自然な日本語のみを書き、ローマ字・絵文字・Markdown記号（*、#）・括弧書きの動作描写（（笑）など）は一切含めないでください。\n6. 右側（|| の後）は字幕表示用です。硬い敬語（Anda, Saya, Tidak, Sudah）は使わず、親しみのある自然なインドネシア語（kamu, aku, nggak, udah, banget, sih, deh, ya）で意訳してください。\n7. 毎回同じ挨拶や決まり文句を繰り返さず、ユーザーの発言内容に即座に反応してください。",
+      "framing": {
+        "scale_multiplier": 1.0,
+        "offset_x": 0.0,
+        "offset_y": 0.0,
+        "anchor_x": 0.5,
+        "anchor_y": 0.5,
+        "fit_mode": "contain"
+      }
+    }
+  }
+}

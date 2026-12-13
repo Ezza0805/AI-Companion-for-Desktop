@@ -34,6 +34,7 @@ from dotenv import load_dotenv
 from loguru import logger
 
 from core.avatar import AvatarController
+from core.character_profiles import get_profile, list_public_profiles
 from core.paths import get_base_dir, get_resource_dir
 
 # ---------------------------------------------------------------------------
@@ -308,6 +309,8 @@ class JsApi:
         on_set_vision: Optional[Callable[[bool], dict[str, Any]]] = None,
         on_set_speech_speed: Optional[Callable[[float], dict[str, Any]]] = None,
         on_send_message: Optional[Callable[[str], bool]] = None,
+        active_character: str = "",
+        on_set_character: Optional[Callable[[str], dict[str, Any]]] = None,
     ) -> None:
         self._avatar = avatar
         self._model_url = model_url
@@ -322,6 +325,8 @@ class JsApi:
         self._on_set_vision = on_set_vision
         self._on_set_speech_speed = on_set_speech_speed
         self._on_send_message = on_send_message
+        self._on_set_character = on_set_character
+        self.active_character: str = str(active_character or "").strip().lower()
         self._window: Any = None
         self.is_muted: bool = False
         self.ui_mode: str = normalize_ui_mode(ui_mode)
@@ -329,10 +334,19 @@ class JsApi:
     def set_window(self, window: Any) -> None:
         self._window = window
 
+    def _active_profile_payload(self) -> dict[str, Any]:
+        try:
+            return get_profile(self.active_character or None).public_dict()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning(f"Gagal memuat profil karakter aktif: {exc}")
+            return {}
+
     def get_initial_config(self) -> dict[str, Any]:
         """Return initial UI configuration, active mode, and backend settings on pywebviewready."""
         return {
             "model_url": self._model_url,
+            "character": self._active_profile_payload(),
+            "characters": list_public_profiles(),
             "muted": self.is_muted,
             "ui_mode": self.ui_mode,
             "settings": self.get_settings(),
@@ -387,9 +401,21 @@ class JsApi:
                 logger.warning(f"on_set_llm_provider callback error: {exc}")
         return self.get_settings()
 
-
-
-        return {'ok': True, 'audio_b64': base64.b64encode(wav).decode('ascii')}
+    def set_character(self, character_id: str) -> dict[str, Any]:
+        """Switch the active Live2D character, expression mode, and TTS profile."""
+        target = str(character_id or "").strip().lower()
+        settings: dict[str, Any] = {}
+        if self._on_set_character is not None:
+            try:
+                settings = dict(self._on_set_character(target) or {})
+            except Exception as exc:
+                logger.warning(f"on_set_character callback error: {exc}")
+        self.active_character = str(settings.get("active_character") or target)
+        return {
+            "settings": settings or self.get_settings(),
+            "character": self._active_profile_payload(),
+            "characters": list_public_profiles(),
+        }
 
     def _resolve_brain(self):
         for attr in ('brain', '_brain'):
@@ -600,7 +626,7 @@ class DesktopAppWindow:
         on_toggle_mute: Optional[Callable[[bool], None]] = None,
         on_stop_speaking: Optional[Callable[[], None]] = None,
         on_close: Optional[Callable[[], None]] = None,
-        title: str = "Jian — 2D VTuber AI Assistant",
+        title: str = "Jane Doe — 2D VTuber AI Assistant",
         *,
         initial_mode: Optional[str] = None,
         on_mode_changed: Optional[Callable[[str], None]] = None,
@@ -610,6 +636,7 @@ class DesktopAppWindow:
         on_set_vision: Optional[Callable[[bool], dict[str, Any]]] = None,
         on_set_speech_speed: Optional[Callable[[float], dict[str, Any]]] = None,
         on_send_message: Optional[Callable[[str], bool]] = None,
+        on_set_character: Optional[Callable[[str], dict[str, Any]]] = None,
     ) -> None:
         self.avatar: AvatarController = avatar or AvatarController()
         self.title: str = title
@@ -629,6 +656,18 @@ class DesktopAppWindow:
         self.always_on_top: bool = _env_bool("WINDOW_ALWAYS_ON_TOP", True)
         self.window_on_top: bool = _env_bool("STUDIO_ALWAYS_ON_TOP", False)
         self.avatar_model_raw: str = _env_str("AVATAR_MODEL_PATH", "")
+
+        # Profil karakter aktif (Live2D + ekspresi + suara TTS).
+        try:
+            active_profile = get_profile(_env_str("CHARACTER_PROFILE", "") or None)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning(f"Gagal memuat profil karakter: {exc}")
+            active_profile = None
+        self.active_character: str = active_profile.profile_id if active_profile else ""
+        if active_profile is not None and not self.avatar_model_raw:
+            detected = active_profile.model_path()
+            if detected is not None:
+                self.avatar_model_raw = str(detected)
 
         # Tahap 7: Cursor tracking
         self.cursor_tracking_enabled: bool = _env_bool("ENABLE_CURSOR_TRACKING", True)
@@ -652,6 +691,10 @@ class DesktopAppWindow:
         self._port: int = 0
 
         model_url = self._resolve_model_url(self.avatar_model_raw)
+        if not model_url and active_profile is not None:
+            # Profil menentukan path kanonis walau file belum tersedia; frontend
+            # akan jatuh ke avatar Canvas 2D tanpa memuat model lama.
+            model_url = active_profile.model_server_url()
         self.api = JsApi(
             avatar=self.avatar,
             model_url=model_url,
@@ -667,6 +710,8 @@ class DesktopAppWindow:
             on_set_vision=on_set_vision,
             on_set_speech_speed=on_set_speech_speed,
             on_send_message=on_send_message,
+            active_character=self.active_character,
+            on_set_character=on_set_character,
         )
         self.window: Any = None
 
@@ -1261,7 +1306,7 @@ def create_avatar_window(
     avatar: Optional[AvatarController] = None,
     *,
     on_ready: Optional[Callable[[], None]] = None,
-    title: str = "Jian — 2D VTuber AI Assistant",
+    title: str = "Jane Doe — 2D VTuber AI Assistant",
     on_toggle_mute: Optional[Callable[[bool], None]] = None,
     on_stop_speaking: Optional[Callable[[], None]] = None,
     on_close: Optional[Callable[[], None]] = None,
